@@ -11,9 +11,10 @@
     "test:screens": "node scripts/check-screens.mjs",
     "test:ui": "node scripts/check-ui.mjs",
     "test:visual": "node scripts/check-visual-contracts.mjs",
-    "test": "npm run test:screens && npm run test:visual && npm run test:ui && npm run test:auth && npm run test:catalog",
+    "test": "npm run test:screens && npm run test:visual && npm run test:ui && npm run test:auth && npm run test:catalog && npm run test:cart",
     "test:auth": "node scripts/test-auth-session.mjs",
-    "test:catalog": "node scripts/test-catalog-freshness.mjs"
+    "test:catalog": "node scripts/test-catalog-freshness.mjs",
+    "test:cart": "node scripts/test-cart-sync.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",

@@ -185,11 +185,6 @@ const ComboComponent = () => {
     async (product) => {
       const productId = product?.productID;
       if (!productId || addingToCart[productId]) return;
-      if (!cartId) {
-        Alert.alert("Cart unavailable", "Please refresh your cart and try again.");
-        return;
-      }
-
       setAddingToCart((previous) => ({ ...previous, [productId]: true }));
       try {
         await dispatch(
@@ -198,6 +193,7 @@ const ComboComponent = () => {
             productId,
             price: product.price,
             quantity: 1,
+            product,
           })
         ).unwrap();
         Alert.alert("Added to Cart", `${product.productName} added to cart.`);

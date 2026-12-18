@@ -1,217 +1,159 @@
 import { createWebSafeStyles } from '../../theme/webSafeStyles';
-import React, {
-  useEffect,
-  useRef,
-  useState,
-  useCallback,
-  useMemo,
-} from "react";
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, StyleSheet, Modal, Animated, Platform } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Switch,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import Text, { AppTextInput as TextInput } from '../../components/AppText';
 import CachedImage from '../../components/CachedImage';
 import { resolveProductImageUri } from '../../utils/ImageCache';
-import { useDispatch, useSelector } from "react-redux";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Ionicons } from "@expo/vector-icons";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useDispatch, useSelector } from 'react-redux';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Ionicons } from '@expo/vector-icons';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import {
-  checkOutOrder,
-  validateCart,
-  updateOrderDelivery,
-  FRIENDLY_PRICE_UPDATE_MSG,
-} from '../../redux/slice/orderSlice';
-import {
-  validateAccount,
-  getAccountHoldName,
-  debitCustomer,
-  checkTransactionStatus,
-  dispatchToAllNetworks,
-  resetPaymentState,
-  clearError,
-  setValidationStep,
-  incrementRetryAttempts,
-  isValidationSuccess,
-  isDebitSubmitted,
-} from '../../redux/slice/paymentSlice';
-import { clearCart } from '../../redux/slice/cartSlice';
-import {
-  selectCurrentCustomer,
-  selectIsAuthenticated,
-} from '../../redux/slice/customerSlice';
 import LocationsModal from '../../components/Locations';
+import {
+  FRIENDLY_PRICE_UPDATE_MSG,
+  checkOutOrder,
+  saveAddressDetails,
+  saveCheckoutDetails,
+  updateOrderDelivery,
+  validateCart,
+} from '../../redux/slice/orderSlice';
+import { clearCart, getCartById } from '../../redux/slice/cartSlice';
+import {
+  checkTransactionStatus,
+  debitCustomer,
+  resetOtpState,
+  resetPaymentState,
+  sendMoMoOtp,
+  validateAccount,
+  verifyMoMoOtp,
+} from '../../redux/slice/paymentSlice';
+import {
+  assertOrderAccepted,
+  assertOrderDetails,
+  buildOrderDetails,
+  completedOrderRoute,
+  detectMoMoNetwork,
+  generateOrderCode,
+  isGuestValue,
+  isMoMoNumberVerified,
+  isValidVerificationCode,
+  loadVerifiedMoMoNumbers,
+  markMoMoNumberVerified,
+  paymentOutcome,
+  readJSON,
+  removeDraft,
+  toGhanaMsisdn,
+} from '../../utils/checkoutFlow';
 
-/* ─── Assets ──────────────────────────────────────────── */
-const mtnLogo = require('../../assets/momo.png');
-const vodafoneLogo = require('../../assets/voda.jpeg');
-const airteltigoLogo = require('../../assets/AT.png');
-const frankoLogo = require('../../assets/frankoIcon.png');
-
-/* ─── Constants ───────────────────────────────────────── */
-const HOME_ROUTE = "Home"; // Change this if your registered home route has a different name.
-
-const CART_KEYS_TO_CLEAR = [
-  "cart",
-  "cartId",
-  "cartDetails",
-  "checkoutDetails",
-  "pendingOrderId",
-];
-
-const SERVICE_CHARGE_RATE = 0.01;
-const SERVICE_CHARGE_CAP = 20.0;
-const SERVICE_CHARGE_THRESHOLD = 2000;
-
-const TIMER_SECONDS = 60;
+const POST_OTP_PROMPT_DELAY_MS = 4000;
+const INITIAL_POLL_DELAY_MS = 20000;
 const POLL_INTERVAL_MS = 5000;
-const REDIRECT_TO_HELP_MS = 60 * 1000;
-const AUTO_VALIDATE_DEBOUNCE_MS = 800;
+const POLL_WINDOW_MS = 60000;
 
+// A manually typed address counts as "added" once it reaches this length.
+const MIN_MANUAL_ADDRESS_LENGTH = 5;
 
-const NETWORK_CONFIGS = [
+const NETWORKS = {
+  mtn: 'MTN',
+  vodafone: 'VODAFONE',
+  airteltigo: 'AIRTELTIGO',
+};
+
+const NETWORK_OPTIONS = [
   {
-    id: "1",
-    name: "MTN Ghana",
-    code: "mtn",
-    apiCode: "MTN",
-    prefix: ["024", "054", "055", "059"],
-    color: "#FACC15",
-    logo: mtnLogo,
+    value: 'mtn',
+    name: 'MTN MoMo',
+    shortName: 'MTN',
+    logo: require('../../assets/momo.png'),
+    tint: '#B45309',
+    surface: '#FFFBEB',
+    border: '#FDE68A',
   },
   {
-    id: "2",
-    name: "Vodafone Ghana",
-    code: "vodafone",
-    apiCode: "VODAFONE",
-    prefix: ["020", "050"],
-    color: "#EF4444",
-    logo: vodafoneLogo,
+    value: 'vodafone',
+    name: 'Telecel Cash',
+    shortName: 'Telecel',
+    logo: require('../../assets/voda.jpeg'),
+    tint: '#B91C1C',
+    surface: '#FEF2F2',
+    border: '#FECACA',
   },
   {
-    id: "3",
-    name: "AirtelTigo",
-    code: "airteltigo",
-    apiCode: "TIGO",
-    prefix: ["027", "057", "026", "056"],
-    color: "#3B82F6",
-    logo: airteltigoLogo,
+    value: 'airteltigo',
+    name: 'AT Money',
+    shortName: 'AT Money',
+    logo: require('../../assets/AT.png'),
+    tint: '#1D4ED8',
+    surface: '#EFF6FF',
+    border: '#BFDBFE',
   },
 ];
 
-/* ─── Color System ────────────────────────────────────── */
-const C = {
-  brand: "#086942",
-  brandDark: "#086942",
-  brandLight: "#84e8b9",
-  brandGhost: "#E6FAEF",
-  brandBorder: "#84e8b9",
-  brandAccent: "#086942",
-  bg: "#F7FAF8",
-  card: "#FFFFFF",
-  cardAlt: "#FAFCFA",
-  elevated: "#FFFFFF",
-  ink: "#163A29",
-  inkSoft: "#334155",
-  inkMuted: "#64748B",
-  inkFaint: "#94A3B8",
-  inkGhost: "#CBD5E1",
-  line: "#DFE9E1",
-  lineLight: "#EFF4EF",
-  red: "#B21F36",
-  redGhost: "#FEF2F2",
-  green: "#086942",
-  greenGhost: "#E6FAEF",
-  blue: "#3B82F6",
-  blueGhost: "#EFF6FF",
-  blueBorder: "#BFDBFE",
-  amber: "#F59E0B",
-  amberGhost: "#FFFBEB",
-  amberBorder: "#FDE68A",
-  mtn: "#FACC15",
-  mtnBorder: "#FDE047",
-  mtnBg: "#FEFCE8",
-  voda: "#EF4444",
-  vodaBorder: "#FCA5A5",
-  vodaBg: "#FEF2F2",
-  at: "#3B82F6",
-  atBorder: "#93C5FD",
-  atBg: "#EFF6FF",
-  white: "#FFFFFF",
-  overlay: "rgba(15, 23, 42, 0.55)",
+const COLORS = {
+  green: '#086942',
+  greenDark: '#064E3B',
+  greenLight: '#E6FAEF',
+  greenBorder: '#B7E4C7',
+  ink: '#0F172A',
+  muted: '#64748B',
+  faint: '#94A3B8',
+  border: '#E2E8F0',
+  borderLight: '#F1F5F9',
+  bg: '#F5F7F6',
+  red: '#B21F36',
+  redLight: '#FEF2F2',
+  amber: '#B45309',
+  amberLight: '#FFFBEB',
+  blue: '#1D4ED8',
+  blueLight: '#EFF6FF',
+  white: '#FFFFFF',
 };
 
-const shadow = (size = "sm") => {
-  const presets = {
-    sm: Platform.select({
-      ios: {
-        shadowColor: "#163A29",
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-      },
-      android: { elevation: 2 },
-    }),
-    md: Platform.select({
-      ios: {
-        shadowColor: "#163A29",
-        shadowOffset: { width: 0, height: 3 },
-        shadowOpacity: 0.08,
-        shadowRadius: 14,
-      },
-      android: { elevation: 4 },
-    }),
-    lg: Platform.select({
-      ios: {
-        shadowColor: "#163A29",
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.12,
-        shadowRadius: 20,
-      },
-      android: { elevation: 8 },
-    }),
-    brand: Platform.select({
-      ios: {
-        shadowColor: "#086942",
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 10,
-      },
-      android: { elevation: 6 },
-    }),
-  };
-  return presets[size] || presets.sm;
-};
-
-/* ─── Utilities ───────────────────────────────────────── */
-const money = (v) => {
-  const n = Number(v) || 0;
-  return `GH₵${n.toLocaleString(undefined, {
+const getUnitPrice = (item) =>
+  Number(item?.unitPrice ?? item?.UnitPrice ?? item?.price ?? item?.Price ?? 0) || 0;
+const getQuantity = (item) =>
+  Number(item?.quantity ?? item?.Quantity ?? 1) || 1;
+const getProductName = (item) =>
+  item?.productName ?? item?.ProductName ?? item?.name ?? 'Product';
+const getCustomerId = (customer) =>
+  customer?.customerAccountNumber ??
+  customer?.CustomerAccountNumber ??
+  customer?.customerId ??
+  customer?.CustomerId ??
+  '';
+const getCustomerName = (customer) =>
+  `${customer?.firstName || customer?.FirstName || ''} ${customer?.lastName || customer?.LastName || ''}`.trim();
+const getCustomerPhone = (customer) =>
+  customer?.contactNumber ??
+  customer?.ContactNumber ??
+  customer?.phone ??
+  customer?.telephone ??
+  customer?.phoneNumber ??
+  '';
+const money = (amount) =>
+  `GH₵${(Number(amount) || 0).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
-};
-
-const buildNarration = (items, maxLen = 40) => {
-  if (!items?.length) return "Franko Trading Purchase";
-  const parts = items.map((i) => {
-    const name = (i.productName || "Item").trim();
-    const qty = Number(i.quantity) || 1;
-    return qty > 1 ? `${name} x${qty}` : name;
-  });
-  const full = parts.join(", ");
-  return full.length > maxLen ? `${full.slice(0, maxLen - 3)}...` : full;
-};
-
-const productImage = resolveProductImageUri;
-
-const isFree = (fee) =>
-  typeof fee === "string" && fee.toLowerCase().trim().includes("free");
-const isNA = (fee) =>
-  fee == null || fee === "N/A" || fee === "n/a" || fee === 0 || fee === "0";
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const getApiResponseCode = (value) => {
   let response = value;
-  if (typeof response === "string") {
+  if (typeof response === 'string') {
     try {
       response = JSON.parse(response);
     } catch {
@@ -223,2427 +165,2868 @@ const getApiResponseCode = (value) => {
   if (Array.isArray(response?.result)) response = response.result[0];
   return String(
     response?.responseCode ??
+      response?.ResponseCode ??
       response?.response?.responseCode ??
       response?.data?.responseCode ??
       response?.code ??
-      ""
+      ''
   ).trim();
 };
 
 const getApiResponseMessage = (value) =>
   value?.responseMessage ??
+  value?.ResponseMessage ??
   value?.response?.responseMessage ??
   value?.data?.responseMessage ??
   value?.message ??
-  "";
+  '';
 
-const getFailureMessage = (error, fallback) => {
-  if (typeof error === "string") return error;
-  const payload = error?.payload ?? error;
+const getErrorMessage = (error, fallback) => {
+  if (typeof error === 'string') return error;
   return (
-    payload?.message ??
-    payload?.responseMessage ??
-    payload?.title ??
-    error?.response?.data?.message ??
-    error?.response?.data?.title ??
     error?.message ??
+    error?.responseMessage ??
+    error?.raw?.message ??
+    error?.raw?.responseMessage ??
+    error?.response?.data?.message ??
     fallback
   );
 };
 
-// Only ValidateCart failures are price-update events. CheckOutDbCart is now
-// used to create an order, not to decide whether cart prices have changed.
-const isPriceUpdateFailure = (error) => {
-  const failure = error?.payload ?? error;
-  return (
-    failure?.isPriceUpdate === true || failure?.isCheckoutFailure === true
+const getOtpErrorMessage = (error, fallback) => {
+  const message = getErrorMessage(error, fallback);
+  const expired = Boolean(error?.expired ?? error?.data?.expired);
+  const attemptsValue = error?.attemptsRemaining ?? error?.data?.attemptsRemaining;
+  const attemptsRemaining =
+    attemptsValue == null || attemptsValue === '' ? NaN : Number(attemptsValue);
+  const details = [];
+  if (expired && !/expir/i.test(String(message))) {
+    details.push('This code has expired. Request a new OTP.');
+  }
+  if (
+    Number.isFinite(attemptsRemaining) &&
+    attemptsRemaining >= 0 &&
+    !/attempt/i.test(String(message))
+  ) {
+    details.push(`${attemptsRemaining} verification attempt${attemptsRemaining === 1 ? '' : 's'} remaining.`);
+  }
+  return [message, ...details].filter(Boolean).join(' ');
+};
+
+const isPriceUpdateError = (error) => {
+  const value = typeof error === 'string' ? error : getErrorMessage(error, '');
+  const lower = String(value || '').toLowerCase();
+  return Boolean(
+    error?.isPriceUpdate ||
+      error?.isCheckoutFailure ||
+      lower.includes('datareader') ||
+      lower.includes('transaction failed') ||
+      lower.includes(FRIENDLY_PRICE_UPDATE_MSG.toLowerCase())
   );
 };
 
-const isPaymentSuccess = (res) => {
-  if (!res) return false;
-  const codeMatch =
-    String(res.responseCode) === "1" || String(res.responseCode) === "01";
-  const messageMatch =
-    res.responseMessage === "Successfully processed transaction.";
-  const result = codeMatch && messageMatch;
-
-  console.log("[isPaymentSuccess] Check:", {
-    responseCode: res.responseCode,
-    responseMessage: res.responseMessage,
-    codeMatch,
-    messageMatch,
-    result,
-  });
-
-  return result;
-};
-
-const detectNetworkFromNumber = (phoneNumber) => {
-  const cleaned = phoneNumber.replace(/\D/g, "");
-  const local =
-    cleaned.startsWith("233") && cleaned.length >= 5
-      ? "0" + cleaned.slice(3)
-      : cleaned;
-  if (local.length < 3) return null;
-  const prefix = local.substring(0, 3);
-  return (
-    NETWORK_CONFIGS.find((net) => net.prefix.some((p) => prefix === p)) || null
-  );
-};
-
-const isMomoValid = (momo) => /^233[1-9]\d{8}$/.test(momo);
-
-const isValidPhoneFormat = (phoneNumber) => {
-  const cleaned = phoneNumber.replace(/\D/g, "");
-  return cleaned.length === 10 && cleaned.startsWith("0");
-};
-
-/* ─── Reusable Components ─────────────────────────────── */
-const Card = ({ children, style }) => (
-  <View style={[s.card, style]}>{children}</View>
-);
-
-const HeaderRow = ({ icon, title, badge }) => (
-  <View style={s.cardHeader}>
-    <View style={s.cardIconWrap}>
-      <Ionicons name={icon} size={15} color={C.brand} />
-    </View>
-    <Text style={s.cardTitle}>{title}</Text>
-    {badge != null && (
-      <View style={s.cardBadge}>
-        <Text style={s.cardBadgeText}>{badge}</Text>
-      </View>
-    )}
-  </View>
-);
-
-const Field = ({
-  label,
-  required,
-  icon,
-  error,
-  containerStyle,
-  inputStyle,
-  ...rest
-}) => (
-  <View style={[s.fieldWrap, containerStyle]}>
-    {label && (
-      <Text style={s.fieldLabel}>
-        {label}
-        {required && <Text style={{ color: C.red }}> *</Text>}
-      </Text>
-    )}
-    <View
-      style={[
-        s.fieldBox,
-        rest.multiline && { alignItems: "flex-start" },
-        error && { borderColor: C.red },
-      ]}
-    >
-      {icon && (
-        <Ionicons
-          name={icon}
-          size={17}
-          color={error ? C.red : C.inkFaint}
-          style={[{ marginLeft: 14 }, rest.multiline && { marginTop: 13 }]}
-        />
-      )}
-      <TextInput
-        style={[s.fieldInput, !icon && { paddingLeft: 16 }, inputStyle]}
-        placeholderTextColor={C.inkGhost}
-        {...rest}
-      />
-    </View>
-    {error && <Text style={s.fieldError}>{error}</Text>}
-  </View>
-);
-
-const NetCard = ({ network, selected, onPick, disabled }) => {
-  const pal = {
-    mtn: { b: C.mtnBorder, bg: C.mtnBg, d: C.mtn },
-    vodafone: { b: C.vodaBorder, bg: C.vodaBg, d: C.voda },
-    airteltigo: { b: C.atBorder, bg: C.atBg, d: C.at },
-  }[network.code] || {};
-
-  return (
-    <TouchableOpacity
-      activeOpacity={disabled ? 1 : 0.7}
-      onPress={disabled ? null : () => onPick(network)}
-      style={[
-        s.netCard,
-        selected && { borderColor: pal.b, backgroundColor: pal.bg },
-        disabled && { opacity: 0.5 },
-      ]}
-    >
-      <CachedImage source={network.logo} style={s.netLogo} resizeMode="contain" />
-      <View style={{ flex: 1, marginLeft: 12 }}>
-        <Text style={s.netName}>{network.name}</Text>
-        <Text style={s.netSub}>{network.name} Mobile Money</Text>
-      </View>
-      <View style={[s.radio, selected && { borderColor: pal.d }]}>
-        {selected && <View style={[s.radioDot, { backgroundColor: pal.d }]} />}
-      </View>
-    </TouchableOpacity>
-  );
-};
-
-const ValidationStatusBanner = ({ validationState, accountName, onRetry }) => {
-  if (validationState === "idle") return null;
-  const configs = {
-    validating: {
-      bg: C.blueGhost,
-      border: C.blueBorder,
-      iconName: null,
-      iconColor: null,
-      textColor: C.blue,
-      title: "Validating your account…",
-      subtitle: "This only takes a moment",
-      showSpinner: true,
-    },
-    success: {
-      bg: C.greenGhost,
-      border: C.green + "40",
-      iconName: "checkmark-circle",
-      iconColor: C.green,
-      textColor: C.green,
-      title: "Account verified successfully",
-      subtitle: accountName
-        ? `Holder: ${accountName.name || accountName.accountName || "Verified"}`
-        : "You may now proceed to pay",
-      showSpinner: false,
-    },
-    failed: {
-      bg: C.redGhost,
-      border: C.red + "40",
-      iconName: "close-circle",
-      iconColor: C.red,
-      textColor: C.red,
-      title: "Validation failed",
-      subtitle: "Please check your number and network, then retry",
-      showSpinner: false,
-    },
+const feeFromLocation = (location) => {
+  const raw = location?.deliveryFee ?? location?.town?.delivery_fee;
+  const isFree = typeof raw === 'string' && raw.toLowerCase().includes('free');
+  const numeric = Number(raw);
+  return {
+    fee: isFree ? 0 : Number.isFinite(numeric) && numeric > 0 ? numeric : 0,
+    feeDisplay: isFree
+      ? 'Free delivery'
+      : Number.isFinite(numeric) && numeric > 0
+        ? `GH₵${numeric}`
+        : raw == null || raw === ''
+          ? ''
+          : 'N/A',
   };
-  const cfg = configs[validationState];
-  if (!cfg) return null;
-
-  return (
-    <View style={[s.vBanner, { backgroundColor: cfg.bg, borderColor: cfg.border }]}>
-      <View style={s.vBannerRow}>
-        {cfg.showSpinner ? (
-          <ActivityIndicator size="small" color={C.blue} style={{ marginRight: 10 }} />
-        ) : (
-          <Ionicons
-            name={cfg.iconName}
-            size={22}
-            color={cfg.iconColor}
-            style={{ marginRight: 10 }}
-          />
-        )}
-        <View style={{ flex: 1 }}>
-          <Text style={[s.vBannerTitle, { color: cfg.textColor }]}>{cfg.title}</Text>
-          <Text style={s.vBannerSub}>{cfg.subtitle}</Text>
-        </View>
-        {validationState === "failed" && onRetry && (
-          <TouchableOpacity style={s.vRetryBtn} onPress={onRetry}>
-            <Ionicons name="refresh" size={14} color={C.white} />
-            <Text style={s.vRetryText}>Retry</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
-  );
 };
 
-const NetworkDispatchStatus = ({ dispatchData, dispatchStep, loading }) => {
-  if (!dispatchData || dispatchStep === "idle") return null;
-  const { results, summary } = dispatchData;
-  return (
-    <View style={s.dispatchStatusCard}>
-      <View style={s.dispatchHeader}>
-        <Ionicons name="cloud-upload-outline" size={16} color={C.brand} />
-        <Text style={s.dispatchTitle}>Network Dispatch Status</Text>
-        <View
-          style={[
-            s.dispatchSummaryBadge,
-            summary.successful === summary.total && { backgroundColor: C.green },
-            summary.successful === 0 && { backgroundColor: C.red },
-            summary.successful > 0 &&
-              summary.successful < summary.total && { backgroundColor: C.amber },
-          ]}
-        >
-          <Text style={s.dispatchSummaryText}>
-            {summary.successful}/{summary.total}
-          </Text>
-        </View>
-      </View>
-      {loading.networkDispatch && (
-        <View style={s.dispatchLoadingStatus}>
-          <ActivityIndicator size="small" color={C.brand} />
-        </View>
-      )}
-      {results?.length > 0 && (
-        <View style={s.dispatchResultsList}>
-          {results.map((result, index) => (
-            <View key={index} style={s.dispatchResultItem}>
-              <View style={s.dispatchResultContent}>
-                <Text style={s.dispatchResultNetwork}>{result.network}</Text>
-                <Text style={s.dispatchResultTime}>
-                  {new Date(result.timestamp).toLocaleTimeString()}
-                </Text>
-              </View>
-              <View style={s.dispatchResultStatus}>
-                <Ionicons
-                  name={result.success ? "checkmark-circle" : "close-circle"}
-                  size={14}
-                  color={result.success ? C.green : C.red}
-                />
-                <Text
-                  style={[
-                    s.dispatchResultText,
-                    { color: result.success ? C.green : C.red },
-                  ]}
-                >
-                  {result.success ? "Success" : "Failed"}
-                </Text>
-                {result.duration && (
-                  <Text style={s.dispatchResultDuration}>({result.duration}ms)</Text>
-                )}
-              </View>
-            </View>
-          ))}
-        </View>
-      )}
-    </View>
-  );
-};
+/* ------------------------------------------------------------------ */
+/* Presentational components (module level so they never remount)      */
+/* ------------------------------------------------------------------ */
 
-/* ═══════════════════════════════════════════════════════════
-   MAIN SCREEN
-   ═══════════════════════════════════════════════════════════ */
+const SectionCard = ({ icon, title, subtitle, done = false, right = null, children }) => (
+  <View style={styles.card}>
+    <View style={styles.cardHeader}>
+      <View style={[styles.sectionIcon, done && styles.sectionIconDone]}>
+        <Ionicons
+          name={done ? 'checkmark' : icon}
+          size={17}
+          color={done ? COLORS.white : COLORS.green}
+        />
+      </View>
+      <View style={styles.flexOne}>
+        <Text style={styles.cardTitle}>{title}</Text>
+        {subtitle ? <Text style={styles.cardSubtitle}>{subtitle}</Text> : null}
+      </View>
+      {right}
+    </View>
+    <View style={styles.cardBody}>{children}</View>
+  </View>
+);
+
+const FieldLabel = ({ children, required = false, optional = false }) => (
+  <Text style={styles.fieldLabel}>
+    {children}
+    {required ? <Text style={styles.required}> *</Text> : null}
+    {optional ? <Text style={styles.optional}>  Optional</Text> : null}
+  </Text>
+);
+
+const IconInput = ({ icon, trailing = null, ...inputProps }) => (
+  <View style={styles.inputWrap}>
+    <Ionicons name={icon} size={18} color={COLORS.faint} />
+    <TextInput
+      placeholderTextColor={COLORS.faint}
+      style={styles.inputBare}
+      {...inputProps}
+    />
+    {trailing}
+  </View>
+);
+
+const AddedPill = ({ text }) => (
+  <View style={styles.addedPill}>
+    <Ionicons name="checkmark-circle" size={15} color={COLORS.green} />
+    <Text style={styles.addedPillText}>{text}</Text>
+  </View>
+);
+
+const PaymentOption = ({ selected, title, caption, icon, onPress, disabled = false }) => (
+  <TouchableOpacity
+    style={[styles.paymentOption, selected && styles.paymentOptionActive]}
+    onPress={onPress}
+    disabled={disabled}
+    activeOpacity={0.8}
+    accessibilityRole="radio"
+    accessibilityState={{ selected, disabled }}
+  >
+    <View style={[styles.paymentIconWrap, selected && styles.paymentIconWrapActive]}>
+      <Ionicons name={icon} size={20} color={selected ? COLORS.white : COLORS.green} />
+    </View>
+    <View style={styles.flexOne}>
+      <Text style={styles.paymentOptionTitle}>{title}</Text>
+      <Text style={styles.paymentOptionCaption}>{caption}</Text>
+    </View>
+    <View style={[styles.radioOuter, selected && styles.radioOuterActive]}>
+      {selected ? <View style={styles.radioInner} /> : null}
+    </View>
+  </TouchableOpacity>
+);
+
 const CheckoutScreen = ({ navigation }) => {
   const dispatch = useDispatch();
   const insets = useSafeAreaInsets();
-
-  const {
-    accountHoldName,
-    networkDispatchData,
-    loading,
-    error,
-    authError,
-    dispatchStep,
-    retryAttempts,
-  } = useSelector((state) => state.payment);
-
-  const currentCustomer = useSelector(selectCurrentCustomer);
-  const isAuthenticated = useSelector(selectIsAuthenticated);
-
-  const doneRef = useRef(false);
-  const payDoneRef = useRef(false);
-  const mountedRef = useRef(true);
-  const pollIntervalRef = useRef(null);
-  const tickIntervalRef = useRef(null);
-  const tickStartRef = useRef(null);
-  const redirectTimeoutRef = useRef(null);
-  const itemsRef = useRef([]);
-  const autoValidateTimerRef = useRef(null);
-  const priceUpdateHandledRef = useRef(false);
-  const momoCartValidatedRef = useRef(false);
-  const closeModalInFlightRef = useRef(false);
-
-  const pCoRef = useRef(null);
-  const pAddrRef = useRef(null);
-  const selectedNetworkRef = useRef(null);
-  const oidRef = useRef(null);
-  const momoRef = useRef("233");
-  const grandTotalRef = useRef(0);
-
-  const [customer, setCustomer] = useState({});
-  const [cartItems, setCartItems] = useState([]);
-  const [payMethod, setPayMethod] = useState("");
-  const payMethodRef = useRef("");
-  const [note, setNote] = useState("");
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [address, setAddress] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [payBusy, setPayBusy] = useState(false);
-  const [locOpen, setLocOpen] = useState(false);
-  const [typing, setTyping] = useState(false);
-  const [loc, setLoc] = useState(null);
-  const [ids, setIds] = useState(new Set());
-  const [oid, setOid] = useState(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalPhase, setModalPhase] = useState("input");
-  const [priceUpdateOpen, setPriceUpdateOpen] = useState(false);
-  const [priceUpdateMessage, setPriceUpdateMessage] = useState(
-    FRIENDLY_PRICE_UPDATE_MSG
+  const currentCustomer = useSelector((state) => state.customer?.currentCustomer);
+  const isAuthenticated = useSelector((state) => Boolean(state.customer?.isAuthenticated));
+  const reduxCartItems = useSelector((state) =>
+    Array.isArray(state.cart?.cartItems) ? state.cart.cartItems : []
   );
-  const [inlineValidation, setInlineValidation] = useState("idle");
-  const [tick, setTick] = useState(TIMER_SECONDS);
-  const [momo, setMomo] = useState("233");
-  const [selectedNetwork, setSelectedNetwork] = useState(null);
-  const [pCo, setPCo] = useState(null);
-  const [pAddr, setPAddr] = useState(null);
+  const reduxCartId = useSelector((state) => state.cart?.cartId);
 
-  const fade = useRef(new Animated.Value(0)).current;
-  const pulse = useRef(new Animated.Value(1)).current;
+  const [storedCustomer, setStoredCustomer] = useState(null);
+  const customer = currentCustomer || storedCustomer || {};
+  const customerId = getCustomerId(customer);
+  const loggedIn = Boolean(isAuthenticated && customerId);
+
+  const [items, setItems] = useState([]);
+  const [cartId, setCartId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [recipient, setRecipient] = useState('');
+  const [phone, setPhone] = useState('');
+  const [differentRecipient, setDifferentRecipient] = useState(false);
+  const [note, setNote] = useState('');
+  const [delivery, setDelivery] = useState({ address: '', fee: 0, feeDisplay: '' });
+  const [showManualAddress, setShowManualAddress] = useState(false);
+  const [selectedLocation, setSelectedLocation] = useState(null);
+  const [locationModalVisible, setLocationModalVisible] = useState(false);
+  const [method, setMethod] = useState('');
+  const [error, setError] = useState('');
+  const [validationAlert, setValidationAlert] = useState(null);
+
+  const [stage, setStage] = useState('form');
+  const [busy, setBusy] = useState(false);
+
+  // MoMo account validation and network selection.
+  const [momoNumber, setMomoNumber] = useState('');
+  const [selectedNetwork, setSelectedNetwork] = useState('');
+  const [manualNetworkOverride, setManualNetworkOverride] = useState(false);
+  const [validatingAccount, setValidatingAccount] = useState(false);
+  const [accountValidated, setAccountValidated] = useState(false);
+  const [accountValidationError, setAccountValidationError] = useState('');
+  const [subscriberName, setSubscriberName] = useState('');
+  const [validationTick, setValidationTick] = useState(0);
+
+  // OTP state
+  const [verifiedMoMoMap, setVerifiedMoMoMap] = useState({});
+  const [otpCode, setOtpCode] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [otpNotice, setOtpNotice] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpResendTimer, setOtpResendTimer] = useState(0);
+  const [otpTargetNumber, setOtpTargetNumber] = useState('');
+  const [promptCountdown, setPromptCountdown] = useState(0);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  const active = useRef(false);
+  const hydrated = useRef(false);
+  const profileHydrated = useRef(false);
+  const submitting = useRef(false);
+  const finished = useRef(false);
+  const busyRef = useRef(busy);
+  const currentRef = useRef(null);
+  const itemsRef = useRef(items);
+  const validationReqIdRef = useRef(0);
+  const otpTokensByMsisdnRef = useRef({});
+  const pollTimerRef = useRef(null);
+  const pollDeadlineRef = useRef(null);
+  const requestActiveRef = useRef(false);
+
+  busyRef.current = busy;
+  itemsRef.current = items;
+
+  const setBusyNow = (value) => {
+    busyRef.current = value;
+    setBusy(value);
+  };
 
   const subtotal = useMemo(
-    () =>
-      cartItems.reduce(
-        (sum, it) => sum + (Number(it.amount) || Number(it.total) || 0),
-        0
-      ),
-    [cartItems]
+    () => items.reduce((sum, item) => sum + getUnitPrice(item) * getQuantity(item), 0),
+    [items]
   );
-
-  const deliveryFee = useMemo(() => {
-    if (typing || !loc) return 0;
-    const f = loc.town?.delivery_fee;
-    if (isFree(f)) return 0;
-    const n = typeof f === "number" ? f : parseFloat(f);
-    return !isNaN(n) && n > 0 ? n : 0;
-  }, [typing, loc]);
-
-  const totalBeforeCharge = useMemo(
-    () =>
-      typing || isNA(loc?.town?.delivery_fee)
-        ? subtotal
-        : subtotal + deliveryFee,
-    [subtotal, deliveryFee, typing, loc]
+  const cartUnitCount = useMemo(
+    () => items.reduce((count, item) => count + getQuantity(item), 0),
+    [items]
   );
-
+  const shipping = useMemo(() => Number(delivery?.fee) || 0, [delivery?.fee]);
   const serviceCharge = useMemo(
-    () =>
-      totalBeforeCharge > SERVICE_CHARGE_THRESHOLD
-        ? SERVICE_CHARGE_CAP
-        : totalBeforeCharge * SERVICE_CHARGE_RATE,
-    [totalBeforeCharge]
+    () => Math.min(20, (subtotal + shipping) * 0.01),
+    [subtotal, shipping]
   );
+  const freeDelivery =
+    Number(delivery?.fee) === 0 &&
+    String(delivery?.feeDisplay || '').toLowerCase().includes('free');
+  const naDelivery =
+    Number(delivery?.fee) === 0 &&
+    (!delivery?.feeDisplay || String(delivery.feeDisplay).toLowerCase() === 'n/a');
+  const displayTotal =
+    subtotal + shipping + (method === 'Mobile Money' ? serviceCharge : 0);
 
-  const grandTotal = useMemo(
-    () => totalBeforeCharge + serviceCharge,
-    [totalBeforeCharge, serviceCharge]
+  const trimmedAddress = String(delivery?.address || '').trim();
+  const hasDeliveryLocation = Boolean(trimmedAddress) && !isGuestValue(trimmedAddress);
+  const manualAddressAdded = Boolean(
+    delivery?.isManual &&
+      hasDeliveryLocation &&
+      trimmedAddress.length >= MIN_MANUAL_ADDRESS_LENGTH
   );
-
-  const displayTotal = useMemo(
-    () => (payMethod === "Mobile Money" ? grandTotal : totalBeforeCharge),
-    [payMethod, grandTotal, totalBeforeCharge]
+  const manualAddressReady = Boolean(
+    hasDeliveryLocation && trimmedAddress.length >= MIN_MANUAL_ADDRESS_LENGTH
   );
+  const recipientComplete = Boolean(String(recipient || '').trim() && String(phone || '').trim());
 
-  const deliveryLabel = useMemo(() => {
-    if (typing) return "To be confirmed";
-    if (!loc) return "Select location";
-    const f = loc.town?.delivery_fee;
-    if (isFree(f)) return "FREE";
-    const n = typeof f === "number" ? f : parseFloat(f);
-    return !isNaN(n) && n > 0 ? money(n) : "To be confirmed";
-  }, [typing, loc]);
-
-  const canCOD = useMemo(
-    () => !typing && loc && isFree(loc.town?.delivery_fee),
-    [typing, loc]
+  const detectedNetworkInfo = useMemo(
+    () => detectMoMoNetwork(momoNumber),
+    [momoNumber]
   );
-
-  const methods = useMemo(() => {
-    const list = [
-      {
-        key: "Mobile Money",
-        icon: "phone-portrait-outline",
-        desc: "MTN, Vodafone or AirtelTigo",
-      },
-    ];
-    if (canCOD) {
-      list.unshift({
-        key: "Cash on Delivery",
-        icon: "cash-outline",
-        desc: "Pay when you receive",
-      });
-    }
-    return list;
-  }, [canCOD]);
-
-  const momoOk = useCallback(() => isMomoValid(momo), [momo]);
-  const momoZero = useCallback(() => momo.length > 3 && momo[3] === "0", [momo]);
-  const canPay = useMemo(
-    () =>
-      momoOk() &&
-      selectedNetwork !== null &&
-      inlineValidation === "success" &&
-      modalPhase === "input",
-    [momoOk, selectedNetwork, inlineValidation, modalPhase]
+  const normalizedMomoMsisdn = useMemo(
+    () => toGhanaMsisdn(momoNumber),
+    [momoNumber]
   );
-
-  const choosePayMethod = useCallback((method) => {
-    // Keep the ref in sync immediately so checkout never submits a stale method.
-    payMethodRef.current = method;
-    setPayMethod(method);
-  }, []);
+  const network = selectedNetwork || detectedNetworkInfo?.network || '';
+  const networkInfo = NETWORK_OPTIONS.find((option) => option.value === network);
+  const isMomoVerified = Boolean(
+    normalizedMomoMsisdn && verifiedMoMoMap[normalizedMomoMsisdn]?.verified
+  );
+  const orderId = currentRef.current?.orderId;
+  const postingPaid = currentRef.current?.paid === true;
 
   useEffect(() => {
-    grandTotalRef.current = grandTotal;
-  }, [grandTotal]);
-
-  useEffect(() => {
-    momoRef.current = momo;
-  }, [momo]);
-
-  useEffect(() => {
-    selectedNetworkRef.current = selectedNetwork;
-  }, [selectedNetwork]);
-
-  useEffect(() => {
-    oidRef.current = oid;
-  }, [oid]);
-
-  useEffect(() => {
-    pCoRef.current = pCo;
-  }, [pCo]);
-
-  useEffect(() => {
-    pAddrRef.current = pAddr;
-  }, [pAddr]);
-
-  /* ── Auto-validation ─────────────────────────────────── */
-  const runValidation = useCallback(
-    async (momoNumber, network) => {
-      if (!isMomoValid(momoNumber) || !network) return;
-      setInlineValidation("validating");
-
-      try {
-        const result = await dispatch(
-          validateAccount({ msisdn: momoNumber, network: network.apiCode })
-        ).unwrap();
-
-        if (!mountedRef.current) return;
-
-        if (isValidationSuccess(result)) {
-          setInlineValidation("success");
-          dispatch(setValidationStep("success"));
-          dispatch(
-            getAccountHoldName({
-              msisdn: momoNumber,
-              network: network.apiCode,
-            })
-          );
-        } else if (
-          network.code !== "mtn" &&
-          String(result?.responseCode) === "100"
-        ) {
-          console.warn("[Validation] 100 General Failure for non-MTN. Bypassing.");
-          setInlineValidation("success");
-          dispatch(setValidationStep("success"));
-        } else {
-          console.warn(
-            "[Validation] gateway returned non-success:",
-            result?.responseCode,
-            result?.responseMessage
-          );
-          setInlineValidation("failed");
-          dispatch(setValidationStep("failed"));
-        }
-      } catch (err) {
-        if (!mountedRef.current) return;
-
-        const errCode = String(
-          err?.responseCode || err?.gatewayCode || err?.code || ""
-        );
-        if (network.code !== "mtn" && errCode === "100") {
-          console.warn("[Validation] 100 Error thrown for non-MTN. Bypassing.");
-          setInlineValidation("success");
-          dispatch(setValidationStep("success"));
-        } else {
-          console.warn("[Validation] error:", err);
-          setInlineValidation("failed");
-          dispatch(setValidationStep("failed"));
-          if (err?.isAuthError) {
-            Alert.alert(
-              "Authentication Error",
-              err.message || "Authentication failed. Please contact support."
-            );
-          }
-        }
-      }
-    },
-    [dispatch]
-  );
-
-  const scheduleAutoValidation = useCallback(
-    (momoNumber, network) => {
-      if (autoValidateTimerRef.current) {
-        clearTimeout(autoValidateTimerRef.current);
-        autoValidateTimerRef.current = null;
-      }
-      if (!isMomoValid(momoNumber) || !network) {
-        setInlineValidation("idle");
-        dispatch(setValidationStep("idle"));
-        return;
-      }
-      setInlineValidation("validating");
-      dispatch(setValidationStep("validating"));
-
-      autoValidateTimerRef.current = setTimeout(() => {
-        autoValidateTimerRef.current = null;
-        if (mountedRef.current) runValidation(momoNumber, network);
-      }, AUTO_VALIDATE_DEBOUNCE_MS);
-    },
-    [dispatch, runValidation]
-  );
-
-  /* ── Timer helpers ───────────────────────────────────── */
-  const killAllTimers = useCallback(() => {
-    clearInterval(tickIntervalRef.current);
-    clearInterval(pollIntervalRef.current);
-    clearTimeout(redirectTimeoutRef.current);
-    clearTimeout(autoValidateTimerRef.current);
-    tickIntervalRef.current = null;
-    pollIntervalRef.current = null;
-    redirectTimeoutRef.current = null;
-    autoValidateTimerRef.current = null;
-    tickStartRef.current = null;
-  }, []);
-
-  const startCountdown = useCallback(() => {
-    clearInterval(tickIntervalRef.current);
-    const started = Date.now();
-    tickStartRef.current = started;
-    setTick(TIMER_SECONDS);
-    tickIntervalRef.current = setInterval(() => {
-      if (!mountedRef.current) {
-        clearInterval(tickIntervalRef.current);
-        return;
-      }
-      const elapsed = Math.floor((Date.now() - started) / 1000);
-      const remaining = Math.max(0, TIMER_SECONDS - elapsed);
-      setTick(remaining);
-      if (remaining <= 0) clearInterval(tickIntervalRef.current);
-    }, 500);
-  }, []);
-
-  /* ── Price-update handling ───────────────────────────── */
-  const handlePriceUpdateFailure = useCallback(
-    async (failure) => {
-      const alreadyHandled = priceUpdateHandledRef.current;
-      priceUpdateHandledRef.current = true;
-
-      doneRef.current = true;
-      payDoneRef.current = true;
-      killAllTimers();
-      setBusy(false);
-      setPayBusy(false);
-      setModalOpen(false);
-      setModalPhase("input");
-      momoCartValidatedRef.current = false;
-      setPCo(null);
-      pCoRef.current = null;
-      setPAddr(null);
-      pAddrRef.current = null;
-      setOid(null);
-      oidRef.current = null;
-      setCartItems([]);
-      itemsRef.current = [];
-      dispatch(clearCart());
-
-      const message =
-        typeof failure === "string" ? failure : failure?.message;
-      setPriceUpdateMessage(
-        typeof message === "string" && message.trim()
-          ? message
-          : FRIENDLY_PRICE_UPDATE_MSG
-      );
-      // Open immediately, including when this handler is invoked again by the
-      // checkout catch after ValidateCart has already identified a price change.
-      if (mountedRef.current) setPriceUpdateOpen(true);
-
-      if (alreadyHandled) return;
-      AsyncStorage.multiRemove(CART_KEYS_TO_CLEAR).catch((storageError) => {
-        console.warn("[Checkout] Could not clear persisted cart:", storageError);
-      });
-    },
-    [dispatch, killAllTimers]
-  );
-
-  const validateCartBeforeOrder = useCallback(
-    async (cartIdValue) => {
-      const cartId = String(cartIdValue ?? "").trim();
-      if (!cartId) {
-        throw new Error("Your cart ID is missing. Please refresh your cart.");
-      }
-
-      // ValidateCart is a POST with cartId as a query parameter, not a body array.
-      const validation = await dispatch(validateCart({ cartId })).unwrap();
-      const responseCode = getApiResponseCode(validation);
-
-      if (responseCode === "1") return validation;
-
-      if (responseCode === "0") {
-        const failure = {
-          message: FRIENDLY_PRICE_UPDATE_MSG,
-          responseCode,
-          isPriceUpdate: true,
-          isCheckoutFailure: true,
-          isCartValidationFailure: true,
-          raw: validation,
-        };
-        await handlePriceUpdateFailure(failure);
-        throw failure;
-      }
-
-      const message = getApiResponseMessage(validation);
-      const error = new Error(
-        message || "We couldn't validate your cart. Please try again."
-      );
-      error.responseCode = responseCode;
-      error.isCartValidationFailure = true;
-      throw error;
-    },
-    [dispatch, handlePriceUpdateFailure]
-  );
-
-  const clearMomoDraft = useCallback(async () => {
-    momoCartValidatedRef.current = false;
-    setModalOpen(false);
-    setModalPhase("input");
-    setPayBusy(false);
-    setInlineValidation("idle");
-    setMomo("233");
-    setSelectedNetwork(null);
-    selectedNetworkRef.current = null;
-    setOid(null);
-    oidRef.current = null;
-    setPCo(null);
-    pCoRef.current = null;
-    setPAddr(null);
-    pAddrRef.current = null;
-    dispatch(clearError());
-    dispatch(setValidationStep("idle"));
-    await AsyncStorage.multiRemove([
-      "checkoutDetails",
-      "orderDeliveryDetails",
-      "pendingOrderId",
-    ]).catch(() => {});
+    active.current = true;
+    dispatch(resetPaymentState());
+    return () => {
+      active.current = false;
+      clearTimeout(pollTimerRef.current);
+      dispatch(resetPaymentState());
+    };
   }, [dispatch]);
 
-  /* ── Bootstrap ───────────────────────────────────────── */
   useEffect(() => {
-    mountedRef.current = true;
-    dispatch(resetPaymentState());
-    Animated.timing(fade, {
-      toValue: 1,
-      duration: 450,
-      useNativeDriver: true,
-    }).start();
-
-    (async () => {
+    let cancelled = false;
+    const bootstrap = async () => {
+      setLoading(true);
       try {
-        const [dJ, cJson, lJ, iJ] = await Promise.all([
-          AsyncStorage.getItem("cartDetails"),
-          AsyncStorage.getItem("cart"),
-          AsyncStorage.getItem("selectedLocation"),
-          AsyncStorage.getItem("usedOrderIds"),
+        const [
+          cartDetails,
+          localCart,
+          storedCartId,
+          savedCustomer,
+          savedDelivery,
+          savedLocation,
+          checkoutDetails,
+          addressDetails,
+          differentValue,
+          verifiedMap,
+        ] = await Promise.all([
+          readJSON('cartDetails', {}),
+          readJSON('cart', []),
+          AsyncStorage.getItem('cartId'),
+          readJSON('customer', null),
+          readJSON('deliveryInfo', {}),
+          readJSON('selectedLocation', null),
+          readJSON('checkoutDetails', {}),
+          readJSON('orderAddressDetails', {}),
+          readJSON('checkoutDifferentRecipient', false),
+          loadVerifiedMoMoNumbers(),
         ]);
-        if (!mountedRef.current) return;
+        if (cancelled || !active.current) return;
 
-        const c = isAuthenticated ? currentCustomer : null;
-        if (!c || !c.contactNumber) {
-          Alert.alert("Sign in required", "Please sign in before checking out.", [
-            {
-              text: "OK",
-              onPress: () =>
-                navigation.reset({ index: 0, routes: [{ name: "SignIn" }] }),
-            },
-          ]);
-          return;
+        const customerSnapshot = currentCustomer || savedCustomer || {};
+        setStoredCustomer(savedCustomer || null);
+        const isDifferent = differentValue === true || differentValue === 'true';
+        const accountName = getCustomerName(customerSnapshot);
+        setDifferentRecipient(isDifferent);
+        setRecipient(isDifferent || isGuestValue(accountName) ? '' : accountName);
+        setPhone(isDifferent ? '' : String(getCustomerPhone(customerSnapshot) || ''));
+        setNote(
+          checkoutDetails?.orderNote && checkoutDetails.orderNote !== 'N/A'
+            ? String(checkoutDetails.orderNote)
+            : ''
+        );
+
+        const persistedLocation =
+          savedLocation && typeof savedLocation === 'object' ? savedLocation : null;
+        setSelectedLocation(persistedLocation);
+        const locationFee = feeFromLocation(persistedLocation);
+        const savedFee = savedDelivery?.fee;
+        const feeIsFree =
+          String(savedDelivery?.feeDisplay || '').toLowerCase().includes('free') ||
+          String(savedDelivery?.fee || '').toLowerCase().includes('free') ||
+          String(persistedLocation?.deliveryFee ?? persistedLocation?.town?.delivery_fee ?? '')
+            .toLowerCase()
+            .includes('free');
+        const feeNumber = feeIsFree ? 0 : Number(savedFee ?? locationFee.fee) || 0;
+        const feeDisplay =
+          savedDelivery?.feeDisplay ||
+          (feeIsFree
+            ? 'Free delivery'
+            : locationFee.feeDisplay ||
+              (feeNumber > 0 ? `GH₵${feeNumber}` : savedFee != null || persistedLocation ? 'N/A' : ''));
+        const locationAddress = persistedLocation?.town?.name
+          ? `${persistedLocation.town.name}, ${persistedLocation.region || ''}`.trim().replace(/,\s*$/, '')
+          : '';
+        const addressCandidate =
+          savedDelivery?.address ||
+          addressDetails?.address ||
+          locationAddress ||
+          customerSnapshot?.address ||
+          '';
+        const savedAddress = isGuestValue(addressCandidate) ? '' : addressCandidate;
+        setDelivery({
+          address: String(savedAddress || ''),
+          fee: feeNumber,
+          feeDisplay,
+          isManual: Boolean(savedDelivery?.isManual),
+        });
+        setVerifiedMoMoMap(verifiedMap || {});
+
+        const fromRedux =
+          Array.isArray(reduxCartItems) && reduxCartItems.length ? reduxCartItems : null;
+        const fromDetails =
+          Array.isArray(cartDetails?.cartItems) && cartDetails.cartItems.length
+            ? cartDetails.cartItems
+            : null;
+        const fromStorage = Array.isArray(localCart) ? localCart : [];
+        const cart = fromRedux || fromDetails || fromStorage;
+        setItems(cart);
+
+        const itemCartId = cart.find((item) => item?.cartId)?.cartId;
+        const resolvedCartId = String(storedCartId || reduxCartId || itemCartId || '').replace(
+          /^"|"$/g,
+          ''
+        );
+        setCartId(resolvedCartId);
+
+        if (!cart.length && resolvedCartId) {
+          try {
+            const freshCart = await dispatch(getCartById(resolvedCartId)).unwrap();
+            if (!cancelled && active.current && Array.isArray(freshCart)) {
+              setItems(freshCart);
+              await AsyncStorage.setItem('cart', JSON.stringify(freshCart));
+            }
+          } catch {
+            // Keep local cache as fallback
+          }
         }
-
-        setCustomer(c);
-        setName(c.firstName ? `${c.firstName} ${c.lastName || ""}`.trim() : "");
-        setPhone(c.contactNumber || "");
-        const raw = dJ
-          ? JSON.parse(dJ)?.cartItems || []
-          : cJson
-          ? JSON.parse(cJson)
-          : [];
-        setCartItems(raw);
-        itemsRef.current = raw;
-
-        if (lJ) {
-          const l = JSON.parse(lJ);
-          setLoc(l);
-          setAddress(`${l.town?.name}, ${l.region}`);
+      } catch (bootstrapError) {
+        if (!cancelled && active.current) {
+          setError(getErrorMessage(bootstrapError, 'Could not load checkout data.'));
         }
-        if (iJ) setIds(new Set(JSON.parse(iJ)));
-      } catch {
-        Alert.alert("Error", "Could not load checkout data.");
+      } finally {
+        if (!cancelled && active.current) {
+          hydrated.current = true;
+          setLoading(false);
+        }
       }
-    })();
+    };
+    bootstrap();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (!hydrated.current || finished.current) return;
+    setItems(Array.isArray(reduxCartItems) ? reduxCartItems : []);
+  }, [reduxCartItems]);
+
+  useEffect(() => {
+    if (!currentCustomer || !isAuthenticated || profileHydrated.current) return;
+    if (!storedCustomer) setStoredCustomer(currentCustomer);
+    if (!differentRecipient) {
+      const accountName = getCustomerName(currentCustomer);
+      if (!recipient && !isGuestValue(accountName)) setRecipient(accountName);
+      if (!phone) setPhone(String(getCustomerPhone(currentCustomer) || ''));
+    }
+    profileHydrated.current = true;
+  }, [currentCustomer, isAuthenticated, storedCustomer, differentRecipient, recipient, phone]);
+
+  useEffect(() => {
+    if (stage !== 'payment') return undefined;
+    const cleanMsisdn = toGhanaMsisdn(momoNumber);
+    const service = NETWORKS[network];
+    if (!cleanMsisdn || !service) {
+      validationReqIdRef.current += 1;
+      setValidatingAccount(false);
+      setAccountValidated(false);
+      setSubscriberName('');
+      setAccountValidationError('');
+      return undefined;
+    }
+
+    const requestId = ++validationReqIdRef.current;
+    setValidatingAccount(true);
+    setAccountValidated(false);
+    setSubscriberName('');
+    setAccountValidationError('');
+    const timer = setTimeout(async () => {
+      try {
+        const result = await dispatch(
+          validateAccount({ msisdn: cleanMsisdn, network: service })
+        ).unwrap();
+        if (!active.current || validationReqIdRef.current !== requestId) return;
+        if (getApiResponseCode(result) === '01') {
+          setSubscriberName(
+            result?.name ||
+              result?.subscriberName ||
+              result?.accountName ||
+              result?.data?.name ||
+              result?.data?.subscriberName ||
+              ''
+          );
+          setAccountValidated(true);
+          setAccountValidationError('');
+        } else {
+          setAccountValidated(false);
+          setSubscriberName('');
+          setAccountValidationError(
+            getApiResponseMessage(result) ||
+              'Could not verify this Mobile Money number on the selected network. Check the number or switch network.'
+          );
+        }
+      } catch (validationError) {
+        if (!active.current || validationReqIdRef.current !== requestId) return;
+        setAccountValidated(false);
+        setSubscriberName('');
+        setAccountValidationError(
+          getErrorMessage(
+            validationError,
+            'Unable to validate this Mobile Money number right now. Please check the number/network and retry.'
+          )
+        );
+      } finally {
+        if (active.current && validationReqIdRef.current === requestId) {
+          setValidatingAccount(false);
+        }
+      }
+    }, 350);
 
     return () => {
-      mountedRef.current = false;
-      killAllTimers();
+      clearTimeout(timer);
+      if (validationReqIdRef.current === requestId) validationReqIdRef.current += 1;
     };
-  }, [
-    killAllTimers,
-    dispatch,
-    isAuthenticated,
-    currentCustomer,
-    navigation,
-    fade,
-  ]);
+  }, [stage, momoNumber, network, validationTick, dispatch]);
 
   useEffect(() => {
-    if (ids.size) {
-      AsyncStorage.setItem("usedOrderIds", JSON.stringify([...ids])).catch(() => {});
-    }
-  }, [ids]);
+    const showSub = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
-    if (modalPhase !== "pending") return;
-    const a = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1.12,
-          duration: 850,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 850,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    a.start();
-    return () => a.stop();
-  }, [modalPhase, pulse]);
+    if (otpResendTimer <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setOtpResendTimer((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [otpResendTimer]);
 
-  /* ── Helpers ─────────────────────────────────────────── */
-  const makeId = useCallback(() => {
-    let id;
-    let attempts = 0;
-    do {
-      id = `APP-${Math.floor(Math.random() * 900) + 100}-${
-        Math.floor(Math.random() * 900) + 100
-      }`;
-      attempts += 1;
-    } while (ids.has(id) && attempts < 100);
-    setIds((previous) => new Set([...previous, id]));
-    return id;
-  }, [ids]);
+  useEffect(() => {
+    if (promptCountdown <= 0) return undefined;
+    const timer = setTimeout(() => {
+      setPromptCountdown((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [promptCountdown]);
 
-  const wipe = () => AsyncStorage.multiRemove(CART_KEYS_TO_CLEAR);
-
-  const retryFn = async (fn, n = 3) => {
-    let lastError;
-    for (let attempt = 1; attempt <= n; attempt += 1) {
-      try {
-        return await fn();
-      } catch (error) {
-        lastError = error;
-        if (isPriceUpdateFailure(error)) throw error;
-        if (attempt < n) {
-          await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
-        }
-      }
+  const handleMomoNumberChange = (value) => {
+    const previousMsisdn = toGhanaMsisdn(momoNumber);
+    const nextMsisdn = toGhanaMsisdn(value);
+    if (previousMsisdn !== nextMsisdn) {
+      setOtpResendTimer(0);
+      setOtpCode('');
+      setOtpTargetNumber('');
+      setOtpNotice('');
     }
-    throw lastError;
+    setMomoNumber(value);
+    setAccountValidated(false);
+    setAccountValidationError('');
+    setSubscriberName('');
+    setOtpError('');
+    const autoNetwork = detectMoMoNetwork(value);
+    if (autoNetwork?.network) {
+      setSelectedNetwork(autoNetwork.network);
+      setManualNetworkOverride(false);
+    } else if (!manualNetworkOverride) {
+      setSelectedNetwork('');
+    }
   };
 
-  const createCheckoutOrder = async (co) => {
-    const cid = (await AsyncStorage.getItem("cartId")) || co.Cartid;
+  const handleSelectNetwork = (networkValue) => {
+    if (busyRef.current || otpBusy) return;
+    setSelectedNetwork(networkValue);
+    setManualNetworkOverride(true);
+    setAccountValidated(false);
+    setAccountValidationError('');
+    setSubscriberName('');
+  };
+
+  const persistDelivery = async (value) => {
     try {
-      await validateCartBeforeOrder(cid);
-    } catch (error) {
-      console.error("[Checkout] ValidateCart failed:", error?.payload ?? error);
-      throw error;
+      await AsyncStorage.setItem('deliveryInfo', JSON.stringify(value));
+    } catch {
+      // Delivery details are also held in screen state and saved at checkout.
     }
+  };
 
-    // CheckOutDbCart creates the order only. Cart-price validation is handled
-    // exclusively by ValidateCart immediately before order creation.
+  const handleLocationSelect = async (location) => {
+    const { fee, feeDisplay } = feeFromLocation(location);
+    const townName = location?.town?.name || '';
+    const regionName = location?.region || '';
+    const nextDelivery = {
+      address: townName ? `${townName}, ${regionName}` : '',
+      fee,
+      feeDisplay,
+      isManual: false,
+    };
+    setSelectedLocation(location);
+    setDelivery(nextDelivery);
+    setLocationModalVisible(false);
+    setShowManualAddress(false);
+    setError('');
     try {
-      return await dispatch(checkOutOrder({ ...co, Cartid: cid })).unwrap();
-    } catch (error) {
-      console.error("[Checkout] CheckOutDbCart order creation failed:", error?.payload ?? error);
-      throw error;
+      await AsyncStorage.setItem('selectedLocation', JSON.stringify(location));
+      await persistDelivery(nextDelivery);
+    } catch {
+      // Address remains selected in screen state
+    }
+    if (method === 'Cash on Delivery' && !feeDisplay.toLowerCase().includes('free') && fee <= 0) {
+      setMethod('');
     }
   };
 
-  const updateDeliveryAndClearCart = async (addr) =>
-    retryFn(async () => {
-      await dispatch(updateOrderDelivery(addr)).unwrap();
-      dispatch(clearCart());
-      await wipe();
-    });
-
-  // COD uses this combined flow: validate cart, create order, then save delivery.
-  // Mobile Money validates before prompting and creates an order only after a
-  // confirmed successful payment.
-  const submitOrder = async (co, addr) => {
-    const orderCode = String(co.orderCode || addr.orderCode);
-    await createCheckoutOrder({ ...co, orderCode });
-    await updateDeliveryAndClearCart({ ...addr, orderCode });
-    return orderCode;
+  const handleAddressChange = (value) => {
+    setSelectedLocation(null);
+    setDelivery({ address: value, fee: 0, feeDisplay: value.trim() ? 'N/A' : '', isManual: true });
+    if (method === 'Cash on Delivery') setMethod('');
   };
 
-  const onMomo = (text) => {
-    let value = text.replace(/\D/g, "");
-    if (value.startsWith("0")) value = "233" + value.slice(1);
-    if (!value.startsWith("233")) value = "233";
-    const next = value.slice(0, 12);
-    setMomo(next);
-    const detected = detectNetworkFromNumber(next);
-    let network = selectedNetwork;
-    if (detected && detected.id !== selectedNetwork?.id) {
-      setSelectedNetwork(detected);
-      network = detected;
-    }
-    setInlineValidation("idle");
-    scheduleAutoValidation(next, network);
+  const saveManualAddress = () => {
+    if (busyRef.current || !manualAddressReady) return;
+    Keyboard.dismiss();
+    setShowManualAddress(false);
+    persistDelivery(delivery);
   };
 
-  const handleNetworkSelect = (network) => {
-    setSelectedNetwork(network);
-    setInlineValidation("idle");
-    scheduleAutoValidation(momo, network);
-  };
-
-  const handleRetryValidation = () =>
-    scheduleAutoValidation(momo, selectedNetwork);
-
-  /* ── Create and dispatch a MoMo order after confirmed payment ── */
-  const dispatchMomoOrder = useCallback(
-    async (orderId, checkoutObj, addrObj, paymentStatus) => {
-      if (!isPaymentSuccess(paymentStatus)) return null;
-      if (doneRef.current) return null;
-      if (!momoCartValidatedRef.current) {
-        throw new Error("The cart was not validated before Mobile Money payment.");
-      }
-
-      doneRef.current = true;
-      try {
-        // This function is called only after the payment status is confirmed.
-        // Revalidate after payment before CheckOutDbCart creates the order.
-        await createCheckoutOrder({ ...checkoutObj, orderCode: orderId });
-
-        const finalAddressObj = { ...addrObj, orderCode: orderId };
-        await updateDeliveryAndClearCart(finalAddressObj);
-        await dispatch(
-          dispatchToAllNetworks({
-            paymentData: {
-              transactionNumber: orderId,
-              contactNumber: momoRef.current,
-              amount: grandTotalRef.current,
-            },
-            networks: NETWORK_CONFIGS,
-          })
-        );
-        await AsyncStorage.multiRemove(CART_KEYS_TO_CLEAR);
-        momoCartValidatedRef.current = false;
-        return orderId;
-      } catch (error) {
-        if (!priceUpdateHandledRef.current && mountedRef.current) {
-          Alert.alert(
-            "Order Error",
-            "Payment succeeded, but order processing could not be completed. Please contact support with your payment reference."
-          );
-        }
-        throw error;
-      }
-    },
-    [createCheckoutOrder, dispatch, updateDeliveryAndClearCart]
-  );
-
-  /* ── Post-payment navigation ─────────────────────────── */
-  const navigateAfterPayment = useCallback(
-    async (success, orderId) => {
-      if (!mountedRef.current || priceUpdateHandledRef.current) return;
-
-      killAllTimers();
-      if (success) {
-        await clearMomoDraft();
-        navigation.reset({
-          index: 0,
-          routes: [{ name: "OrderPlacedScreen", params: { orderId } }],
-        });
-        return;
-      }
-
-      // No server order exists for an unsuccessful or abandoned payment. Return
-      // to checkout with the cart intact so another method (including COD) works.
-      payDoneRef.current = false;
-      doneRef.current = false;
-      await clearMomoDraft();
-    },
-    [clearMomoDraft, killAllTimers, navigation]
-  );
-
-  /* ── Polling ─────────────────────────────────────────── */
-  const beginPolling = useCallback(
-    (orderId, checkoutObj, addrObj) => {
-      clearInterval(pollIntervalRef.current);
-
-      pollIntervalRef.current = setInterval(async () => {
-        if (!mountedRef.current) {
-          clearInterval(pollIntervalRef.current);
-          return;
-        }
-
-        try {
-          const res = await dispatch(
-            checkTransactionStatus({ refNo: orderId })
-          ).unwrap();
-
-          console.log("[Poll] Transaction status response:", {
-            responseCode: res?.responseCode,
-            responseMessage: res?.responseMessage,
-          });
-
-          if (isPaymentSuccess(res)) {
-            payDoneRef.current = true;
-            killAllTimers();
-            if (!mountedRef.current) return;
-
-            setModalPhase("success");
-            let placedOrderId;
-            try {
-              // Order creation is gated on this confirmed-success status.
-              placedOrderId = await dispatchMomoOrder(
-                orderId,
-                checkoutObj,
-                addrObj,
-                res
-              );
-            } catch (dispatchErr) {
-              console.error("[Poll] dispatchMomoOrder failed:", dispatchErr);
-              if (!priceUpdateHandledRef.current && mountedRef.current) {
-                setModalPhase("failed");
-              }
-              return;
-            }
-
-            // Do not replace the price-update dialog with an order-success route.
-            if (!placedOrderId || priceUpdateHandledRef.current) return;
-
-            setTimeout(() => {
-              if (priceUpdateHandledRef.current) return;
-              navigateAfterPayment(true, placedOrderId);
-            }, 1600);
-          } else {
-            console.log(
-              "[Poll] Payment not yet complete, continuing to poll:",
-              res?.responseCode,
-              res?.responseMessage
-            );
-          }
-        } catch (err) {
-          if (err.isAuthError) {
-            killAllTimers();
-            payDoneRef.current = true;
-            if (!mountedRef.current) return;
-            setModalPhase("failed");
-            Alert.alert(
-              "Authentication Error",
-              err.message || "Authentication failed. Please contact support."
-            );
-            setTimeout(() => {
-              navigateAfterPayment(false, orderId);
-            }, 500);
-          }
-        }
-      }, POLL_INTERVAL_MS);
-    },
-    [dispatch, killAllTimers, navigateAfterPayment, dispatchMomoOrder]
-  );
-
-  /* ── Handle Pay ──────────────────────────────────────── */
-  const handlePay = async () => {
-    if (!canPay) return;
-
-    const currentOid = oidRef.current;
-    const currentPCo = pCoRef.current;
-    const currentPAddr = pAddrRef.current;
-    const currentNet = selectedNetworkRef.current?.apiCode;
-    const currentMomo = momoRef.current;
-    const currentGrandTotal = grandTotalRef.current;
-
-    if (!currentOid || !currentPCo || !currentPAddr) {
-      Alert.alert("Error", "Missing order details. Please try again.");
-      return;
-    }
-
-    payDoneRef.current = false;
-
-    try {
-      setPayBusy(true);
-      setModalPhase("pending");
-      setTick(TIMER_SECONDS);
-      startCountdown();
-
-      const debitResult = await dispatch(
-        debitCustomer({
-          refNo: currentOid,
-          msisdn: currentMomo,
-          amount: totalBeforeCharge,
-          network: currentNet,
-          narration: buildNarration(cartItems, 30),
-        })
-      ).unwrap();
-
-      if (!isDebitSubmitted(debitResult)) {
-        console.warn(
-          "[Pay] debit prompt not submitted:",
-          debitResult?.responseCode,
-          debitResult?.responseMessage
-        );
-        const error = new Error(
-          debitResult?.responseMessage ||
-            "Payment prompt could not be sent. Please try again."
-        );
-        error.gatewayCode = debitResult?.responseCode;
-        error.isGatewayRejection = true;
-        throw error;
-      }
-
-      console.log("[Pay] Prompt submitted, code:", debitResult?.responseCode);
-      beginPolling(currentOid, currentPCo, currentPAddr);
-
-      redirectTimeoutRef.current = setTimeout(() => {
-        if (!mountedRef.current || payDoneRef.current) return;
-        killAllTimers();
-        setModalOpen(false);
-        setModalPhase("input");
-        navigation.navigate("PaymentHelpScreen", {
-          orderId: currentOid,
-          network: currentNet,
-          momoNumber: currentMomo,
-          amount: currentGrandTotal,
-          checkoutDetails: currentPCo,
-          addressDetails: currentPAddr,
-          cartItems: itemsRef.current,
-        });
-      }, REDIRECT_TO_HELP_MS);
-    } catch (err) {
-      killAllTimers();
-      if (!mountedRef.current || payDoneRef.current) return;
-      setModalPhase("failed");
-
-      setTimeout(() => {
-        if (!mountedRef.current || payDoneRef.current) return;
-
-        if (err.isAuthError) {
-          Alert.alert(
-            "Authentication Error",
-            err.message || "Authentication failed.",
-            [
-              {
-                text: "OK",
-                onPress: () =>
-                  navigateAfterPayment(false, currentOid),
-              },
-            ]
-          );
-          return;
-        }
-
-        if (err.status === 503 || err.status === 502) {
-          Alert.alert(
-            "Service Temporarily Unavailable",
-            "The payment service is temporarily unavailable.\n\nWould you like to try again?",
-            [
-              {
-                text: "Try Again",
-                onPress: () => {
-                  dispatch(incrementRetryAttempts());
-                  setModalPhase("input");
-                  handlePay();
-                },
-              },
-              {
-                text: "Back to Checkout",
-                style: "destructive",
-                onPress: () =>
-                  navigateAfterPayment(false, currentOid),
-              },
-            ]
-          );
-          return;
-        }
-
-        if (err.isGatewayRejection) {
-          Alert.alert(
-            "Payment Could Not Be Processed",
-            err.message ||
-              "The mobile money provider rejected the request. Please check your number and try again.",
-            [
-              {
-                text: "Try Again",
-                onPress: () => {
-                  if (mountedRef.current) setModalPhase("input");
-                },
-              },
-              {
-                text: "Back to Checkout",
-                style: "destructive",
-                onPress: () =>
-                  navigateAfterPayment(false, currentOid),
-              },
-            ]
-          );
-          return;
-        }
-
-        Alert.alert(
-          "Payment Request Issue",
-          "We couldn't confirm the payment prompt was sent to your phone.\n\nDid you receive a payment prompt?",
-          [
-            {
-              text: "Yes, I got it",
-              onPress: () => {
-                if (!mountedRef.current) return;
-                setModalPhase("pending");
-                setTick(TIMER_SECONDS);
-                startCountdown();
-                beginPolling(currentOid, currentPCo, currentPAddr);
-                redirectTimeoutRef.current = setTimeout(() => {
-                  if (!mountedRef.current || payDoneRef.current) return;
-                  killAllTimers();
-                  setModalOpen(false);
-                  setModalPhase("input");
-                  navigation.navigate("PaymentHelpScreen", {
-                    orderId: currentOid,
-                    network: currentNet,
-                    momoNumber: currentMomo,
-                    amount: currentGrandTotal,
-                    checkoutDetails: currentPCo,
-                    addressDetails: currentPAddr,
-                    cartItems: itemsRef.current,
-                  });
-                }, REDIRECT_TO_HELP_MS);
-              },
-            },
-            {
-              text: "No, try again",
-              onPress: () => {
-                if (mountedRef.current) setModalPhase("input");
-              },
-            },
-            {
-              text: "Back to Checkout",
-              style: "destructive",
-              onPress: () =>
-                navigateAfterPayment(false, currentOid),
-            },
-          ],
-          { cancelable: false }
-        );
-      }, 1500);
-    } finally {
-      if (mountedRef.current) setPayBusy(false);
-    }
-  };
-
-  /* ── Finalize non-MoMo order ─────────────────────────── */
-  const finalize = useCallback(
-    async (id, co, addr) => {
-      if (!id || doneRef.current) return;
-      doneRef.current = true;
-      try {
-        setBusy(true);
-        const placedOrderId = await submitOrder(
-          { ...co, orderCode: id },
-          { ...addr, orderCode: id }
-        );
-        navigation.reset({
-          index: 0,
-          routes: [
-            {
-              name: "OrderPlacedScreen",
-              params: { orderId: placedOrderId || id },
-            },
-          ],
-        });
-      } catch (error) {
-        if (isPriceUpdateFailure(error)) {
-          await handlePriceUpdateFailure(error);
-          setModalOpen(false);
-          setPriceUpdateOpen(true);
-          return;
-        }
-
-        console.error("[Checkout] Order submission failed:", error?.payload ?? error);
-        doneRef.current = false;
-        Alert.alert("Error", getFailureMessage(error, "Order failed."));
-      } finally {
-        setBusy(false);
-        setOid(null);
-      }
-    },
-    [navigation, handlePriceUpdateFailure, submitOrder]
-  );
-
-  /* ── Location ────────────────────────────────────────── */
-  const pickLoc = async (location) => {
-    setLoc(location);
-    setAddress(`${location.town?.name}, ${location.region}`);
-    setTyping(false);
-    choosePayMethod("");
-    await AsyncStorage.setItem("selectedLocation", JSON.stringify(location));
-    setLocOpen(false);
-  };
-
-  const toggleManual = async () => {
-    const next = !typing;
-    setTyping(next);
+  const toggleDifferentRecipient = () => {
+    const next = !differentRecipient;
+    setDifferentRecipient(next);
+    setError('');
+    AsyncStorage.setItem('checkoutDifferentRecipient', JSON.stringify(next)).catch(() => {});
     if (next) {
-      setLoc(null);
-      setAddress("");
-      choosePayMethod("");
-      await AsyncStorage.removeItem("selectedLocation");
+      setRecipient('');
+      setPhone('');
+    } else {
+      const accountName = getCustomerName(customer);
+      setRecipient(isGuestValue(accountName) ? '' : accountName);
+      setPhone(String(getCustomerPhone(customer) || ''));
     }
   };
 
-  /* ── Checkout ────────────────────────────────────────── */
-  const checkout = async () => {
-    // Use the immediately-updated selection, not a stale Mobile Money value.
-    const selectedPayMethod = payMethodRef.current;
+  const retryAccountValidation = () => setValidationTick((tick) => tick + 1);
 
-    if (name.trim().toLowerCase().includes("guest")) {
-      return Alert.alert("Name Required", "Enter your real name.");
-    }
-    if (!selectedPayMethod) return Alert.alert("Payment", "Choose a payment method.");
-    if (!address.trim()) return Alert.alert("Address", "Enter a delivery address.");
-    if (!name.trim()) return Alert.alert("Name", "Enter recipient name.");
-    if (!phone.trim()) return Alert.alert("Phone", "Enter contact number.");
-    if (selectedPayMethod === "Mobile Money" && !isValidPhoneFormat(phone)) {
-      return Alert.alert(
-        "Invalid Phone",
-        "Please enter a valid 10-digit number starting with 0."
-      );
-    }
-
-    const id = makeId();
-    doneRef.current = false;
-    payDoneRef.current = false;
-    momoCartValidatedRef.current = false;
-    setOid(id);
-    oidRef.current = id;
-    setBusy(true);
-
-    try {
-      const cartId = await AsyncStorage.getItem("cartId");
-      const items = cartItems.map((item) => {
-        const qty = Number(item.quantity) || 1;
-        const amount = Number(item.amount) || Number(item.total) || 0;
-        return {
-          productId: item.productId,
-          productName: item.productName,
-          quantity: qty,
-          unitPrice: parseFloat((qty > 0 ? amount / qty : amount).toFixed(2)),
-          amount,
-        };
-      });
-
-      const co = {
-        Cartid: cartId,
-        customerId: customer.customerAccountNumber,
-        orderCode: id,
-        PaymentMode: selectedPayMethod,
-        PaymentAccountNumber: customer.contactNumber,
-        customerAccountType: customer.accountType || "Customer",
-        paymentService:
-          selectedPayMethod === "Mobile Money" ? "PENDING_NETWORK" : "Cash",
-        totalAmount: totalBeforeCharge,
-        items,
-        recipientName: name,
-        recipientContactNumber: phone,
-        orderNote: note || "N/A",
-        orderDate: new Date().toISOString(),
-      };
-
-      const addr = {
-        orderCode: id,
-        address,
-        Customerid: customer.customerAccountNumber,
-        recipientName: name,
-        recipientContactNumber: phone,
-        orderNote: note || "N/A",
-        geoLocation: "N/A",
-      };
-
-      if (selectedPayMethod !== "Mobile Money") {
-        await finalize(id, co, addr);
-        return;
-      }
-
-      // Mobile Money starts only after ValidateCart returns responseCode 1.
-      // Do not create or dispatch a server order until payment is confirmed.
-      await validateCartBeforeOrder(cartId);
-      momoCartValidatedRef.current = true;
-
-      // Keep an in-memory checkout draft for the payment flow.
-      setPCo(co);
-      setPAddr(addr);
-      pCoRef.current = co;
-      pAddrRef.current = addr;
-
-      await AsyncStorage.setItem("checkoutDetails", JSON.stringify(co));
-      await AsyncStorage.setItem("orderDeliveryDetails", JSON.stringify(addr));
-      await AsyncStorage.setItem("pendingOrderId", id);
-
-      setMomo("233");
-      setSelectedNetwork(null);
-      setModalPhase("input");
-      setInlineValidation("idle");
-      setTick(TIMER_SECONDS);
-      dispatch(setValidationStep("idle"));
-      dispatch(clearError());
-      setModalOpen(true);
-    } catch (error) {
-      if (isPriceUpdateFailure(error)) {
-        await handlePriceUpdateFailure(error);
-        setModalOpen(false);
-        setPriceUpdateOpen(true);
-        return;
-      }
-
-      console.error("[Checkout] Checkout setup failed:", error?.payload ?? error);
-      momoCartValidatedRef.current = false;
-      doneRef.current = false;
-      setModalOpen(false);
-      setOid(null);
-      oidRef.current = null;
-      setPCo(null);
-      setPAddr(null);
-      pCoRef.current = null;
-      pAddrRef.current = null;
-      await AsyncStorage.multiRemove([
-        "checkoutDetails",
-        "orderDeliveryDetails",
-        "pendingOrderId",
-      ]).catch(() => {});
-      Alert.alert("Error", getFailureMessage(error, "Checkout failed."));
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  };
-
-  const closeModal = async () => {
-    if (
-      modalPhase === "pending" ||
-      modalPhase === "success" ||
-      closeModalInFlightRef.current
-    ) {
-      return;
-    }
-
-    closeModalInFlightRef.current = true;
-    setBusy(true);
-    clearTimeout(autoValidateTimerRef.current);
-    killAllTimers();
-
-    try {
-      // No server order exists before payment success, so abandoning the modal
-      // simply clears the local payment draft and leaves the cart available.
-      await clearMomoDraft();
-    } finally {
-      closeModalInFlightRef.current = false;
-      if (mountedRef.current) setBusy(false);
-    }
-  };
-
-  const goHomeAfterPriceUpdate = useCallback(() => {
-    setPriceUpdateOpen(false);
+  const cancel = async (reason = 'Payment was cancelled.') => {
+    if (finished.current) return;
+    finished.current = true;
+    clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = null;
+    await removeDraft();
+    if (!active.current) return;
     navigation.reset({
       index: 0,
-      routes: [{ name: HOME_ROUTE }],
+      routes: [
+        {
+          name: 'OrderCancellationScreen',
+          params: { reason, orderId: currentRef.current?.orderId },
+        },
+      ],
     });
-  }, [navigation]);
+  };
 
-  /* ═══════════════════════════════════════════════════════
-     RENDER SECTIONS
-     ═══════════════════════════════════════════════════════ */
-  const renderDelivery = () => (
-    <Card>
-      <HeaderRow icon="location-outline" title="Delivery Details" />
-      <Field
-        label="Recipient Name"
-        required
+  const postOrder = async (current, paid) => {
+    if (!current || finished.current || current.posting) return;
+    current.posting = true;
+    current.paid = paid;
+    setStage('posting');
+    setError('');
+    try {
+      assertOrderDetails(current.checkout, current.address);
+      if (paid) await validateCartBeforeCheckout(current.checkout.Cartid);
+      const result = await dispatch(checkOutOrder(current.checkout)).unwrap();
+      assertOrderAccepted(result);
+      current.created = true;
+      const deliveryResult = await dispatch(updateOrderDelivery(current.address)).unwrap();
+      assertOrderAccepted(deliveryResult);
+
+      if (!active.current || finished.current) return;
+      finished.current = true;
+      await dispatch(clearCart()).unwrap().catch(() => {});
+      await AsyncStorage.multiRemove([
+        'cart',
+        'cartId',
+        'cartDetails',
+        'checkoutDetails',
+        'orderAddressDetails',
+        'orderDeliveryDetails',
+        'pendingOrderId',
+      ]).catch(() => {});
+      const destination = completedOrderRoute({
+        orderId: current.orderId,
+        paid,
+        paymentMode: current.checkout.PaymentMode,
+        accountType: current.checkout.customerAccountType,
+      });
+      navigation.reset({
+        index: 0,
+        routes: [
+          {
+            name: destination,
+            params: {
+              orderId: current.orderId,
+              paymentMode: current.checkout.PaymentMode,
+              paymentConfirmed: paid,
+              totalAmount: current.checkout.totalAmount,
+            },
+          },
+        ],
+      });
+    } catch (postError) {
+      if (!active.current) return;
+      current.posting = false;
+      finished.current = true;
+      setBusyNow(false);
+      const message = `${paid ? 'Payment succeeded, but your order needs assistance.' : 'Order could not be placed.'} Reference: ${current.orderId}. ${getErrorMessage(postError, '')}`.trim();
+      setError(message);
+      setStage('support');
+    }
+  };
+
+  const openPaymentHelp = (current) => {
+    if (!current || finished.current || !active.current) return;
+    finished.current = true;
+    clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = null;
+    setBusyNow(false);
+    navigation.replace('PaymentHelpScreen', {
+      orderId: current.orderId,
+      network: current.checkout?.paymentService,
+      momoNumber: current.checkout?.PaymentAccountNumber,
+      amount: current.subtotal,
+      checkoutDetails: current.checkout,
+      addressDetails: current.address,
+      cartItems: itemsRef.current,
+    });
+  };
+
+  // Wait 20s before first check, then poll every 5s for 1 minute; if still
+  // processing after that window, navigate to PaymentHelpScreen.
+  const poll = (current, delayMs = INITIAL_POLL_DELAY_MS) => {
+    if (!current || finished.current || !active.current) return;
+    clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = setTimeout(async () => {
+      pollTimerRef.current = null;
+      if (requestActiveRef.current || finished.current || !active.current) return;
+      requestActiveRef.current = true;
+      try {
+        const response = await dispatch(
+          checkTransactionStatus({ refNo: current.orderId })
+        ).unwrap();
+        if (finished.current || !active.current) return;
+        const result = paymentOutcome(response);
+        if (result === 'success') {
+          await postOrder(current, true);
+          return;
+        }
+        if (result === 'failed') {
+          await cancel(getApiResponseMessage(response) || 'Payment declined.');
+          return;
+        }
+      } catch {
+        // Ignore transient errors
+      } finally {
+        requestActiveRef.current = false;
+      }
+      if (finished.current || !active.current) return;
+      if (Date.now() < pollDeadlineRef.current) {
+        poll(current, POLL_INTERVAL_MS);
+      } else {
+        openPaymentHelp(current);
+      }
+    }, delayMs);
+  };
+
+  const sendMoMoPrompt = async (cleanMsisdn, selectedService) => {
+    const current = currentRef.current;
+    if (!current || finished.current) return;
+    setBusyNow(true);
+    setError('');
+    current.checkout = {
+      ...current.checkout,
+      PaymentAccountNumber: cleanMsisdn,
+      paymentService: selectedService,
+    };
+    dispatch(saveCheckoutDetails(current.checkout));
+    const narration = itemsRef.current
+      .map((item) => item?.productName || item?.ProductName || 'Item')
+      .join(', ')
+      .slice(0, 120);
+    try {
+      const debitResponse = await dispatch(
+        debitCustomer({
+          refNo: current.orderId,
+          msisdn: cleanMsisdn,
+          amount: current.subtotal,
+          network: selectedService,
+          narration,
+        })
+      ).unwrap();
+      if (!active.current || finished.current) return;
+      const outcome = paymentOutcome(debitResponse);
+      if (outcome === 'success') {
+        await postOrder(current, true);
+      } else if (outcome === 'failed') {
+        await cancel(getApiResponseMessage(debitResponse) || 'Payment declined.');
+      } else {
+        setStage('pending');
+        pollDeadlineRef.current = Date.now() + INITIAL_POLL_DELAY_MS + POLL_WINDOW_MS;
+        poll(current, INITIAL_POLL_DELAY_MS);
+      }
+    } catch (paymentError) {
+      if (!active.current) return;
+      const message = getErrorMessage(
+        paymentError,
+        'Could not initiate Mobile Money payment prompt.'
+      );
+      setAccountValidationError(message);
+      setError(message);
+      setStage('payment');
+    } finally {
+      if (active.current && !finished.current) setBusyNow(false);
+    }
+  };
+
+  const requestMoMoOtp = async () => {
+    const cleanMsisdn = toGhanaMsisdn(momoNumber);
+    const service = NETWORKS[network];
+    if (!cleanMsisdn || !service) {
+      setAccountValidationError('Please enter a valid Ghana Mobile Money number and select a network.');
+      return false;
+    }
+    setOtpBusy(true);
+    setOtpError('');
+    setOtpNotice('');
+    try {
+      const response = await dispatch(sendMoMoOtp({ msisdn: cleanMsisdn })).unwrap();
+      if (!active.current) return false;
+      const otpToken = response?.otpToken ?? response?.data?.otpToken;
+      const previous = otpTokensByMsisdnRef.current[cleanMsisdn] || [];
+      if (!otpToken && !previous.length) {
+        const missingTokenError = new Error(
+          response?.message || 'The OTP service did not return a verification token. Please try again.'
+        );
+        missingTokenError.retryAfterSeconds =
+          Number(response?.retryAfterSeconds ?? response?.data?.retryAfterSeconds) || 0;
+        throw missingTokenError;
+      }
+      if (otpToken) {
+        otpTokensByMsisdnRef.current[cleanMsisdn] = [otpToken, ...previous].slice(0, 5);
+      }
+      setOtpTargetNumber(String(momoNumber).trim());
+      setOtpCode('');
+      const resendCooldown = Number(
+        response?.resendCooldownSeconds ?? response?.data?.resendCooldownSeconds
+      );
+      setOtpResendTimer(
+        Number.isFinite(resendCooldown) && resendCooldown >= 0 ? resendCooldown : 45
+      );
+      setStage('otp');
+      setOtpNotice(`Verification OTP sent via SMS to ${String(momoNumber).trim()}.`);
+      return true;
+    } catch (otpSendError) {
+      if (!active.current) return false;
+      const retryAfter =
+        Number(otpSendError?.retryAfterSeconds ?? otpSendError?.resendCooldownSeconds) || 0;
+      const message = getOtpErrorMessage(
+        otpSendError,
+        'Could not send OTP right now. Please try again.'
+      );
+      const previousTokens = otpTokensByMsisdnRef.current[cleanMsisdn] || [];
+      if (retryAfter > 0) {
+        setOtpResendTimer(retryAfter);
+        setOtpTargetNumber(String(momoNumber).trim());
+        if (previousTokens.length) {
+          setStage('otp');
+          setOtpError(`${message} You can request another code in ${retryAfter}s.`);
+        } else {
+          setStage('payment');
+          const waitMessage = `${message} Please wait ${retryAfter}s before trying again.`;
+          setAccountValidationError(waitMessage);
+          setOtpError(waitMessage);
+          setError(waitMessage);
+        }
+      } else {
+        setAccountValidationError(message);
+        setOtpError(message);
+        setError(message);
+      }
+      return false;
+    } finally {
+      if (active.current) setOtpBusy(false);
+    }
+  };
+
+  const handlePayNow = async () => {
+    if (busyRef.current || otpBusy || validatingAccount || finished.current) return;
+    const cleanMsisdn = toGhanaMsisdn(momoNumber);
+    const service = NETWORKS[network];
+    if (!cleanMsisdn || !service || !accountValidated) {
+      setAccountValidationError(
+        'Enter a valid Mobile Money number, select the network, and wait for account validation.'
+      );
+      return;
+    }
+    if (isMoMoNumberVerified(momoNumber)) {
+      await sendMoMoPrompt(cleanMsisdn, service);
+      return;
+    }
+    const existingTokens = otpTokensByMsisdnRef.current[cleanMsisdn] || [];
+    if (existingTokens.length) {
+      setOtpTargetNumber(String(momoNumber).trim());
+      setStage('otp');
+      return;
+    }
+    if (otpResendTimer > 0) {
+      setError(`Please wait ${otpResendTimer}s before requesting a new OTP.`);
+      return;
+    }
+    await requestMoMoOtp();
+  };
+
+  const confirmMoMoOtp = async () => {
+    if (otpBusy || busyRef.current) return;
+    const trimmedCode = String(otpCode || '').trim();
+    if (!isValidVerificationCode(trimmedCode)) {
+      setOtpError('Enter the 6-digit verification code sent to your phone.');
+      return;
+    }
+    const cleanMsisdn = toGhanaMsisdn(momoNumber);
+    const service = NETWORKS[network];
+    if (!cleanMsisdn || !service) {
+      setOtpError('Invalid Mobile Money number or network. Please go back and check.');
+      return;
+    }
+    const tokens = otpTokensByMsisdnRef.current[cleanMsisdn] || [];
+    const latestToken = tokens[0] || undefined;
+    setOtpBusy(true);
+    setOtpError('');
+    setOtpNotice('');
+    try {
+      const response = await dispatch(
+        verifyMoMoOtp({
+          msisdn: cleanMsisdn,
+          code: trimmedCode,
+          otpToken: latestToken,
+          otpTokens: tokens,
+        })
+      ).unwrap();
+      if (!active.current) return;
+      const verified = response?.verified ?? response?.data?.verified;
+      if (!verified) {
+        const expired = Boolean(response?.expired ?? response?.data?.expired);
+        const retryAfter =
+          Number(response?.retryAfterSeconds ?? response?.data?.retryAfterSeconds) || 0;
+        if (expired) {
+          delete otpTokensByMsisdnRef.current[cleanMsisdn];
+          setOtpCode('');
+        }
+        if (retryAfter > 0) setOtpResendTimer(retryAfter);
+        setOtpError(
+          getOtpErrorMessage(response, 'Verification failed. Please check the code and try again.')
+        );
+        return;
+      }
+      const updatedMap = await markMoMoNumberVerified(momoNumber, {
+        verifiedAt: response?.verifiedAt || response?.data?.verifiedAt || Date.now(),
+        network: service,
+      });
+      setVerifiedMoMoMap(updatedMap);
+      delete otpTokensByMsisdnRef.current[cleanMsisdn];
+      setOtpCode('');
+      setOtpError('');
+      setOtpNotice('');
+      dispatch(resetOtpState());
+      setPromptCountdown(Math.ceil(POST_OTP_PROMPT_DELAY_MS / 1000));
+      await sleep(POST_OTP_PROMPT_DELAY_MS);
+      if (!active.current || finished.current) return;
+      setPromptCountdown(0);
+      await sendMoMoPrompt(cleanMsisdn, service);
+    } catch (verificationError) {
+      if (!active.current) return;
+      if (verificationError?.expired) {
+        delete otpTokensByMsisdnRef.current[cleanMsisdn];
+        setOtpCode('');
+      }
+      const retryAfter =
+        Number(verificationError?.retryAfterSeconds ?? verificationError?.resendCooldownSeconds) ||
+        0;
+      if (retryAfter > 0) setOtpResendTimer(retryAfter);
+      setOtpError(
+        getOtpErrorMessage(verificationError, 'Invalid or expired verification code.')
+      );
+    } finally {
+      if (active.current) {
+        setOtpBusy(false);
+        setPromptCountdown(0);
+      }
+    }
+  };
+
+  const cancelOtpModal = () => {
+    if (otpBusy || busyRef.current) return;
+    setOtpCode('');
+    setOtpError('');
+    setOtpNotice('');
+    setStage('payment');
+  };
+
+  const validateCartBeforeCheckout = async (resolvedCartId) => {
+    const validation = await dispatch(validateCart({ cartId: resolvedCartId })).unwrap();
+    const code = getApiResponseCode(validation);
+    if (code === '1') return validation;
+    if (code === '0') {
+      const priceError = new Error(FRIENDLY_PRICE_UPDATE_MSG);
+      priceError.isPriceUpdate = true;
+      throw priceError;
+    }
+    throw new Error(
+      getApiResponseMessage(validation) ||
+        "We couldn't validate your cart. Please try again."
+    );
+  };
+
+  const begin = async () => {
+    if (submitting.current || finished.current) return;
+    if (!loggedIn) {
+      Alert.alert('Sign in required', 'Please sign in before placing your order.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Sign In', onPress: () => navigation.navigate('SignIn') },
+      ]);
+      return;
+    }
+
+    const recipientName = String(recipient || '').trim();
+    const recipientContact = String(phone || '').trim();
+    const address = String(delivery?.address || '').trim();
+
+    const missingFields = [];
+    if (!address || isGuestValue(address)) missingFields.push('Delivery location or address');
+    if (!recipientName || isGuestValue(recipientName)) missingFields.push('Recipient name');
+    if (!recipientContact) missingFields.push('Contact number');
+    if (!method) missingFields.push('Payment method');
+
+    if (!items.length || missingFields.length) {
+      setValidationAlert({
+        title: 'Complete required fields',
+        message: !items.length
+          ? 'Your cart is empty. Add items to your cart before placing an order.'
+          : `Please complete the following before placing your order:\n• ${missingFields.join('\n• ')}`,
+      });
+      return;
+    }
+
+    if (method === 'Mobile Money' && !toGhanaMsisdn(recipientContact)) {
+      setValidationAlert({
+        title: 'Invalid contact number',
+        message: 'Enter a valid Ghana mobile contact number for the recipient.',
+      });
+      return;
+    }
+
+    const resolvedCartId = String(
+      cartId || reduxCartId || (await AsyncStorage.getItem('cartId')) || ''
+    ).replace(/^"|"$/g, '');
+    if (!resolvedCartId) {
+      setValidationAlert({
+        title: 'Cart unavailable',
+        message: 'Your cart ID is missing. Please return to your cart and try again.',
+      });
+      return;
+    }
+
+    submitting.current = true;
+    setBusyNow(true);
+    setError('');
+    const orderCode = generateOrderCode(false);
+    const orderDate = new Date().toISOString();
+    const { checkout, delivery: addressDetails } = buildOrderDetails({
+      cartId: resolvedCartId,
+      customerId,
+      orderId: orderCode,
+      paymentMode: method,
+      contact: String(getCustomerPhone(customer) || recipientContact),
+      accountType: customer?.accountType || customer?.CustomerAccountType,
+      subtotal,
+      shipping,
+      serviceCharge,
+      recipientName,
+      recipientContactNumber: recipientContact,
+      orderNote: note,
+      orderDate,
+      address,
+      paymentService: method === 'Mobile Money' ? 'PENDING_NETWORK' : 'Cash',
+    });
+    const checkoutItems = items.map((item) => {
+      const unitPrice = getUnitPrice(item);
+      const quantity = getQuantity(item);
+      return {
+        productId: String(item?.productId ?? item?.productID ?? item?.ProductId ?? item?.id ?? ''),
+        productName: getProductName(item),
+        quantity,
+        unitPrice: Number(unitPrice.toFixed(2)),
+        amount: unitPrice * quantity,
+      };
+    });
+    const current = {
+      orderId: orderCode,
+      checkout: { ...checkout, items: checkoutItems },
+      address: addressDetails,
+      subtotal,
+      posting: false,
+      created: false,
+      paid: false,
+    };
+    currentRef.current = current;
+    dispatch(saveCheckoutDetails(current.checkout));
+    dispatch(saveAddressDetails(addressDetails));
+
+    try {
+      await AsyncStorage.setItem('orderDeliveryDetails', JSON.stringify(addressDetails));
+      await AsyncStorage.setItem('pendingOrderId', orderCode);
+      await persistDelivery(delivery);
+      await validateCartBeforeCheckout(resolvedCartId);
+      if (!active.current) return;
+
+      if (method !== 'Mobile Money') {
+        await postOrder(current, false);
+        return;
+      }
+
+      setVerifiedMoMoMap(await loadVerifiedMoMoNumbers());
+      setAccountValidated(false);
+      setAccountValidationError('');
+      setSubscriberName('');
+      setOtpCode('');
+      setOtpError('');
+      setOtpNotice('');
+      setStage('payment');
+    } catch (checkoutError) {
+      if (isPriceUpdateError(checkoutError)) {
+        await dispatch(clearCart()).unwrap().catch(() => {});
+        await AsyncStorage.multiRemove(['cart', 'cartId', 'cartDetails']).catch(() => {});
+        setItems([]);
+        setCartId('');
+        setError(FRIENDLY_PRICE_UPDATE_MSG);
+      } else {
+        setError(getErrorMessage(checkoutError, 'Could not process your order.'));
+      }
+      setStage('form');
+    } finally {
+      submitting.current = false;
+      if (active.current && !finished.current) setBusyNow(false);
+    }
+  };
+
+  const goBack = () => {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate('Home');
+  };
+
+  const setMethodAndClearError = (nextMethod) => {
+    setMethod(nextMethod);
+    setError('');
+  };
+
+  const handlePaymentModalClose = () => {
+    if (busyRef.current || otpBusy) return;
+    setStage('form');
+  };
+
+  const handleModalRequestClose = () => {
+    if (stage === 'payment') handlePaymentModalClose();
+    else if (stage === 'otp') cancelOtpModal();
+  };
+
+  const activeNetwork = NETWORK_OPTIONS.find((option) => option.value === network);
+  const hasOtpTokenForCurrentNumber = Boolean(
+    normalizedMomoMsisdn && otpTokensByMsisdnRef.current[normalizedMomoMsisdn]?.length
+  );
+  const waitingForOtpCooldown =
+    !isMomoVerified && otpResendTimer > 0 && !hasOtpTokenForCurrentNumber;
+  const availableForCash = freeDelivery || (shipping > 0 && !naDelivery);
+  const paymentModalVisible = stage !== 'form';
+
+  const deliveryFeeText = freeDelivery
+    ? 'Free delivery'
+    : naDelivery
+      ? 'Delivery charges apply'
+      : shipping > 0
+        ? `Delivery fee: ${money(shipping)}`
+        : 'Delivery fee shown after you choose a location';
+
+  /* ------------------------------ Render helpers ------------------------------ */
+
+  const renderLoadingOverlay = () => (
+    <View style={styles.loadingOverlay}>
+      <View style={styles.loadingCard}>
+        <ActivityIndicator size="large" color={COLORS.green} />
+        <Text style={styles.loadingTitle}>Processing your order</Text>
+      </View>
+    </View>
+  );
+
+  const renderDeliveryCard = () => (
+    <SectionCard
+      icon="location-outline"
+      title="Delivery location"
+      subtitle="Pick a town or type a full address"
+      done={hasDeliveryLocation}
+    >
+      {showManualAddress ? (
+        <View>
+          <FieldLabel required>Full delivery address</FieldLabel>
+          <View style={[styles.textAreaWrap, manualAddressAdded && styles.textAreaWrapValid]}>
+            <TextInput
+              value={delivery.address}
+              onChangeText={handleAddressChange}
+              onBlur={() => persistDelivery(delivery)}
+              placeholder="Town, region, street or landmark"
+              placeholderTextColor={COLORS.faint}
+              style={styles.textArea}
+              multiline
+              textAlignVertical="top"
+              editable={!busy}
+            />
+            {manualAddressAdded ? (
+              <Ionicons
+                name="checkmark-circle"
+                size={22}
+                color={COLORS.green}
+                style={styles.textAreaCheck}
+              />
+            ) : null}
+          </View>
+          {manualAddressAdded ? (
+            <View style={styles.addedRow}>
+              <AddedPill text="Manual address added" />
+            </View>
+          ) : (
+            <Text style={styles.helperText}>
+              Enter at least {MIN_MANUAL_ADDRESS_LENGTH} characters, e.g. “Osu, Oxford Street, Accra”.
+            </Text>
+          )}
+        </View>
+      ) : hasDeliveryLocation ? (
+        <View style={styles.selectedLocation}>
+          <View style={styles.selectedLocationIcon}>
+            <Ionicons
+              name={delivery.isManual ? 'create-outline' : 'location'}
+              size={18}
+              color={COLORS.green}
+            />
+          </View>
+          <View style={styles.flexOne}>
+            <Text style={styles.selectedLocationTitle} numberOfLines={2}>
+              {delivery.address}
+            </Text>
+          
+            <Text style={styles.selectedLocationFee}>{deliveryFeeText}</Text>
+            
+          </View>
+        </View>
+      ) : (
+        <View style={styles.emptyLocation}>
+          <Ionicons name="map-outline" size={22} color={COLORS.amber} />
+          <Text style={styles.emptyLocationText}>No delivery location selected yet</Text>
+        </View>
+      )}
+
+      <View style={styles.deliveryActions}>
+        <TouchableOpacity
+          style={styles.actionTile}
+          onPress={() => {
+            setShowManualAddress(false);
+            setLocationModalVisible(true);
+          }}
+          disabled={busy}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="map-outline" size={18} color={COLORS.green} />
+          <Text style={styles.actionTileText}>{hasDeliveryLocation && !delivery.isManual ? 'Change town' : 'Choose town'}</Text>
+        </TouchableOpacity>
+        {showManualAddress ? (
+          <TouchableOpacity
+            style={[
+              styles.actionTile,
+              styles.actionTileActive,
+              !manualAddressReady && styles.actionTileDisabled,
+            ]}
+            onPress={saveManualAddress}
+            disabled={busy || !manualAddressReady}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: busy || !manualAddressReady }}
+          >
+            <Ionicons name="checkmark-circle-outline" size={18} color={COLORS.white} />
+            <Text style={[styles.actionTileText, styles.actionTileTextActive]}>Save address</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.actionTile}
+            onPress={() => setShowManualAddress(true)}
+            disabled={busy}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="create-outline" size={18} color={COLORS.green} />
+            <Text style={styles.actionTileText}>Type address</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    </SectionCard>
+  );
+
+  const renderRecipientCard = () => (
+    <SectionCard
+      icon="person-outline"
+      title="Recipient details"
+      subtitle="Who should receive this order?"
+      done={recipientComplete}
+    >
+      {loggedIn ? (
+        <View style={styles.recipientToggle}>
+          <View style={styles.flexOne}>
+            <Text style={styles.toggleTitle}>Someone else is receiving this</Text>
+            <Text style={styles.toggleCaption}>Turn on to enter a different name and number</Text>
+          </View>
+          <Switch
+            value={differentRecipient}
+            onValueChange={toggleDifferentRecipient}
+            disabled={busy}
+            trackColor={{ false: COLORS.border, true: COLORS.green }}
+            thumbColor={COLORS.white}
+          />
+        </View>
+      ) : null}
+
+      <FieldLabel required>Recipient name</FieldLabel>
+      <IconInput
         icon="person-outline"
-        value={name}
-        onChangeText={setName}
-        placeholder="John Doe"
-        error={!name.trim() && name.length > 0 ? "Name is required" : null}
+        value={recipient}
+        onChangeText={setRecipient}
+        placeholder="Full name"
+        autoCapitalize="words"
+        editable={!busy}
+        returnKeyType="next"
       />
-      <Field
-        label="Contact Number"
-        required
+
+      <FieldLabel required>Contact number</FieldLabel>
+      <IconInput
         icon="call-outline"
         value={phone}
         onChangeText={setPhone}
+        placeholder="e.g. 024 123 4567"
         keyboardType="phone-pad"
-        placeholder="0XX XXX XXXX"
-        error={
-          phone.length > 0 && !isValidPhoneFormat(phone)
-            ? "Enter a valid 10-digit number starting with 0"
-            : null
-        }
+        editable={!busy}
       />
-      <View style={s.fieldWrap}>
-        <Text style={s.fieldLabel}>
-          Delivery Address<Text style={{ color: C.red }}> *</Text>
-        </Text>
-        {!typing ? (
-          <View style={s.addrRow}>
-            <View style={[s.fieldBox, { flex: 1 }]}>
-              <Ionicons
-                name="navigate-outline"
-                size={17}
-                color={C.inkFaint}
-                style={{ marginLeft: 14 }}
-              />
-              <TextInput
-                style={s.fieldInput}
-                value={address}
-                editable={false}
-                placeholder="Select location"
-                placeholderTextColor={C.inkGhost}
-              />
-            </View>
-            <TouchableOpacity
-              style={s.locBtn}
-              onPress={() => setLocOpen(true)}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="map-outline" size={14} color={C.white} />
-              <Text style={s.locBtnText}>{address ? "Change" : "Select"}</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={[s.fieldBox, { alignItems: "flex-start" }]}>
-            <Ionicons
-              name="create-outline"
-              size={17}
-              color={C.inkFaint}
-              style={{ marginLeft: 14, marginTop: 13 }}
-            />
-            <TextInput
-              style={[s.fieldInput, { height: 84, textAlignVertical: "top" }]}
-              value={address}
-              onChangeText={setAddress}
-              multiline
-              placeholder="Full delivery address"
-              placeholderTextColor={C.inkGhost}
-            />
-          </View>
-        )}
-      </View>
-      <TouchableOpacity style={s.toggle} onPress={toggleManual} activeOpacity={0.7}>
-        <Ionicons
-          name={typing ? "list-outline" : "pencil-outline"}
-          size={13}
-          color={C.brand}
-        />
-        <Text style={s.toggleText}>
-          {typing ? "Pick from locations" : "Type address manually"}
-        </Text>
-      </TouchableOpacity>
-      <Field
-        label="Order Note"
-        icon="chatbubble-ellipses-outline"
+
+      <FieldLabel optional>Order note</FieldLabel>
+      <TextInput
         value={note}
         onChangeText={setNote}
+        placeholder="Any delivery instructions"
+        placeholderTextColor={COLORS.faint}
+        style={[styles.input, styles.noteInput]}
         multiline
-        placeholder="Any special instructions?"
-        inputStyle={{ height: 72, textAlignVertical: "top" }}
+        textAlignVertical="top"
+        editable={!busy}
       />
-    </Card>
+    </SectionCard>
   );
 
-  const renderPayment = () => (
-    <Card>
-      <HeaderRow icon="wallet-outline" title="Payment Method" />
-      {methods.map((method) => {
-        const selected = payMethod === method.key;
-        return (
-          <TouchableOpacity
-            key={method.key}
-            activeOpacity={0.7}
-            onPress={() => choosePayMethod(method.key)}
-            style={[s.pmCard, selected && s.pmCardOn]}
-          >
-            <View style={[s.pmIconBox, selected && s.pmIconBoxOn]}>
-              <Ionicons
-                name={method.icon}
-                size={20}
-                color={selected ? C.brand : C.inkFaint}
-              />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[s.pmTitle, selected && { color: C.brandDark }]}>
-                {method.key}
-              </Text>
-              <Text style={s.pmSub}>{method.desc}</Text>
-            </View>
-            <View style={[s.radio, selected && { borderColor: C.brand }]}>
-              {selected && <View style={[s.radioDot, { backgroundColor: C.brand }]} />}
-            </View>
-          </TouchableOpacity>
-        );
-      })}
-    </Card>
+  const renderPaymentCard = () => (
+    <SectionCard
+      icon="wallet-outline"
+      title="Payment method"
+      subtitle="Choose how you want to pay"
+      done={Boolean(method)}
+    >
+      <View style={styles.paymentOptions}>
+        {availableForCash ? (
+          <PaymentOption
+            selected={method === 'Cash on Delivery'}
+            title="Cash on Delivery"
+            caption="Pay when your order arrives"
+            icon="cash-outline"
+            onPress={() => setMethodAndClearError('Cash on Delivery')}
+            disabled={busy}
+          />
+        ) : null}
+        <PaymentOption
+          selected={method === 'Mobile Money'}
+          title="Mobile Money"
+          caption="MTN, Telecel Cash or AT Money"
+          icon="phone-portrait-outline"
+          onPress={() => setMethodAndClearError('Mobile Money')}
+          disabled={busy}
+        />
+      </View>
+      {!availableForCash ? (
+        <Text style={styles.helperText}>
+          Cash on Delivery becomes available once your delivery fee is confirmed.
+        </Text>
+      ) : null}
+    </SectionCard>
   );
 
-  const renderSummary = () => (
-    <View style={s.summaryWrap}>
-      <Card style={{ marginBottom: 12 }}>
-        <HeaderRow icon="receipt-outline" title="Order Summary" badge={cartItems.length} />
-        {cartItems.map((item, index) => {
-          const img = productImage(item.imagePath);
-          const exactAmount = Number(item.amount) || Number(item.total) || 0;
-          const qty = Number(item.quantity) || 1;
-          const unitPrice = qty > 0 ? exactAmount / qty : exactAmount;
+  const renderSummaryCard = () => (
+    <SectionCard
+      icon="receipt-outline"
+      title="Order summary"
+      subtitle={`${cartUnitCount} item${cartUnitCount === 1 ? '' : 's'} in your cart`}
+    >
+      <View style={styles.itemsList}>
+        {items.map((item, index) => {
+          const image = resolveProductImageUri(
+            item?.imagePath ||
+              item?.productImage ||
+              item?.ProductImage ||
+              item?.imageUrl,
+            item
+          );
+          const unitPrice = getUnitPrice(item);
+          const quantity = getQuantity(item);
+          const key =
+            item?.productId ||
+            item?.productID ||
+            item?.id ||
+            `cart-item-${index}`;
           return (
-            <View
-              key={`${item.productId}-${index}`}
-              style={s.itemRow}
-            >
-              {img ? (
-                <CachedImage source={{ uri: img }} style={s.itemImg} />
+            <View style={styles.itemRow} key={`${key}-${index}`}>
+              {image ? (
+                <CachedImage
+                  source={{ uri: image }}
+                  style={styles.productImage}
+                  contentFit="contain"
+                  recyclingKey={String(key)}
+                />
               ) : (
-                <View style={s.itemImgFallback}>
-                  <Ionicons name="cube-outline" size={18} color={C.inkGhost} />
+                <View style={[styles.productImage, styles.productPlaceholder]}>
+                  <Ionicons name="image-outline" size={22} color={COLORS.faint} />
                 </View>
               )}
-              <View style={{ flex: 1 }}>
-                <Text style={s.itemName} numberOfLines={2}>
-                  {item.productName}
+              <View style={styles.itemInfo}>
+                <Text style={styles.itemName} numberOfLines={2}>
+                  {getProductName(item)}
                 </Text>
-                <View style={s.itemMeta}>
-                  <View style={s.qtyTag}>
-                    <Text style={s.qtyTagText}>Qty {qty}</Text>
-                  </View>
-                  {qty > 1 && <Text style={s.unitPrice}>{money(unitPrice)} each</Text>}
-                </View>
+                <Text style={styles.itemUnit}>
+                  {quantity} × {money(unitPrice)}
+                </Text>
               </View>
-              <Text style={s.itemTotal}>{money(exactAmount)}</Text>
+              <Text style={styles.itemPrice}>{money(unitPrice * quantity)}</Text>
             </View>
           );
         })}
-        <View style={s.divider} />
-        <View style={s.sumLine}>
-          <Text style={s.sumLabel}>Subtotal</Text>
-          <Text style={s.sumVal}>{money(subtotal)}</Text>
+      </View>
+
+      <View style={styles.totals}>
+        <View style={styles.totalRow}>
+          <Text style={styles.totalLabel}>Subtotal</Text>
+          <Text style={styles.totalValue}>{money(subtotal)}</Text>
         </View>
-        <View style={s.sumLine}>
-          <Text style={s.sumLabel}>Delivery Fee</Text>
+
+        <View style={styles.totalRow}>
+          <Text style={styles.totalLabel}>Delivery fee</Text>
           <Text
             style={[
-              s.sumVal,
-              deliveryLabel === "FREE" && { color: C.green, fontWeight: "800" },
+              styles.totalValue,
+              freeDelivery && styles.freeDeliveryValue,
+              naDelivery && styles.naDeliveryValue,
             ]}
           >
-            {deliveryLabel}
+            {freeDelivery
+              ? 'FREE'
+              : naDelivery
+                ? 'Charges may apply'
+                : shipping > 0
+                  ? money(shipping)
+                  : 'Select location'}
           </Text>
         </View>
-        {payMethod === "Mobile Money" && (
-          <View style={s.sumLine}>
-            <Text style={s.sumLabel}>Momo Service Charge</Text>
-            <Text style={s.sumVal}>{money(serviceCharge)}</Text>
+
+        {method === 'Mobile Money' ? (
+          <View style={styles.totalRow}>
+            <Text style={styles.totalLabel}>MoMo service charge</Text>
+            <Text style={styles.totalValue}>{money(serviceCharge)}</Text>
           </View>
-        )}
-        <View style={[s.divider, { borderStyle: "dashed" }]} />
-        <View style={s.totalRow}>
-          <View>
-            <Text style={s.totalLabel}>Total</Text>
-            <Text style={s.totalHint}>
-              {payMethod === "Mobile Money"
-                ? "Includes service charge"
-                : "No extra charges"}
-            </Text>
-          </View>
-          <Text style={s.totalVal}>{money(displayTotal)}</Text>
+        ) : null}
+
+        <View style={styles.grandTotalRow}>
+          <Text style={styles.grandTotalLabel}>Total</Text>
+          <Text style={styles.grandTotalValue}>{money(displayTotal)}</Text>
         </View>
-        {payMethod === "Mobile Money" && (
-          <View style={s.notice}>
-            <Ionicons name="information-circle-outline" size={14} color={C.blue} />
-            <Text style={s.noticeText}>
-              The {money(serviceCharge)} service charge is applied by your mobile
-              money service provider. 
-            </Text>
-          </View>
-        )}
-      </Card>
-      <NetworkDispatchStatus
-        dispatchData={networkDispatchData}
-        dispatchStep={dispatchStep}
-        loading={loading}
-      />
+      </View>
+    </SectionCard>
+  );
+
+  const renderEmptyCart = () => (
+    <View style={styles.emptyCard}>
+      <View style={styles.emptyIcon}>
+        <Ionicons name="bag-outline" size={40} color={COLORS.green} />
+      </View>
+      <Text style={styles.emptyTitle}>Your cart is empty</Text>
+      <Text style={styles.emptyDescription}>
+        Add items to your cart to proceed with checkout.
+      </Text>
+      <TouchableOpacity
+        style={styles.primaryButton}
+        onPress={() => navigation.navigate('Home')}
+        activeOpacity={0.85}
+      >
+        <Text style={styles.primaryButtonText}>Continue Shopping</Text>
+      </TouchableOpacity>
     </View>
   );
 
-  /* ── Payment Modal ───────────────────────────────────── */
-  const renderModal = () => (
-    <Modal
-      visible={modalOpen}
-      animationType="slide"
-      transparent
-      onRequestClose={closeModal}
+  const renderForm = () => (
+    <ScrollView
+      style={styles.scroll}
+      contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
     >
-      <View style={s.mOverlay}>
-        <View style={s.mSheet}>
-          <View style={s.mDrag} />
-          {modalPhase !== "pending" && modalPhase !== "success" && (
-            <TouchableOpacity style={s.mClose} onPress={closeModal}>
-              <Ionicons name="close-circle" size={28} color={C.inkGhost} />
-            </TouchableOpacity>
-          )}
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            bounces={false}
-            contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 34 }}
-          >
-            <View style={s.mBrand}>
-              <CachedImage source={frankoLogo} style={s.mLogo} resizeMode="contain" />
-              <Text style={s.mBrandText}>Franko Trading Limited</Text>
-            </View>
-            <View style={s.mAmountBox}>
-              <Text style={s.mAmountLabel}>AMOUNT TO PAY</Text>
-              <Text style={s.mAmountVal}>{money(grandTotal)}</Text>
-              <View style={s.mBreakdown}>
-                <Text style={s.mBreakdownText}>
-                  Items: {money(subtotal)}
-                  {deliveryFee > 0 ? ` + Delivery: ${money(deliveryFee)}` : ""}
-                  {" + Service: "}
-                  {money(serviceCharge)}
+      {error ? (
+        <View style={styles.warningBanner} accessibilityRole="alert">
+          <Ionicons name="warning-outline" size={20} color={COLORS.amber} />
+          <Text style={styles.warningText}>{error}</Text>
+        </View>
+      ) : null}
+
+      {!items.length ? (
+        renderEmptyCart()
+      ) : (
+        <>
+          {!loggedIn ? (
+            <View style={styles.authBanner}>
+              <View style={styles.authIcon}>
+                <Ionicons name="lock-closed" size={18} color={COLORS.green} />
+              </View>
+              <View style={styles.flexOne}>
+                <Text style={styles.authTitle}>Sign in to place this order</Text>
+                <Text style={styles.authDescription}>
+                  A customer account is required to complete checkout.
                 </Text>
               </View>
-              <View style={s.mRefWrap}>
-                <Ionicons name="document-text-outline" size={11} color={C.inkFaint} />
-                <Text style={s.mRefText}>Ref: {oid}</Text>
-              </View>
+              <TouchableOpacity
+                style={styles.authButton}
+                onPress={() => navigation.navigate('SignIn')}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.authButtonText}>Sign In</Text>
+              </TouchableOpacity>
             </View>
+          ) : null}
 
-            {modalPhase === "input" && (
-              <>
-                <View style={s.mStep}>
-                  <View style={s.mStepHead}>
-                    <View style={s.mBadge}>
-                      <Text style={s.mBadgeText}>1</Text>
-                    </View>
-                    <Text style={s.mStepTitle}>Mobile Money Number</Text>
-                  </View>
-                  <View style={s.momoRow}>
-                    <Text style={{ fontSize: 18, marginRight: 8 }}>🇬🇭</Text>
-                    <TextInput
-                      style={s.momoInput}
-                      value={momo}
-                      onChangeText={onMomo}
-                      keyboardType="phone-pad"
-                      maxLength={12}
-                      placeholder="233XXXXXXXXX"
-                      placeholderTextColor={C.inkGhost}
-                      editable={inlineValidation !== "validating"}
-                    />
-                    {inlineValidation === "validating" && (
-                      <ActivityIndicator size="small" color={C.brand} />
-                    )}
-                    {inlineValidation === "success" && (
-                      <Ionicons name="checkmark-circle" size={22} color={C.green} />
-                    )}
-                    {inlineValidation === "failed" && (
-                      <Ionicons name="close-circle" size={22} color={C.red} />
-                    )}
-                  </View>
-                  {momoZero() && (
-                    <View style={s.hintRow}>
-                      <Ionicons name="warning" size={13} color={C.red} />
-                      <Text style={[s.hintText, { color: C.red }]}>
-                        Don't include a leading 0 after 233
-                      </Text>
-                    </View>
-                  )}
-                  {momo.length === 12 && !momoOk() && !momoZero() && (
-                    <View style={s.hintRow}>
-                      <Ionicons name="warning" size={13} color={C.red} />
-                      <Text style={[s.hintText, { color: C.red }]}>Invalid number</Text>
-                    </View>
-                  )}
-                  {momoOk() && inlineValidation === "idle" && (
-                    <View style={s.hintRow}>
-                      <Ionicons name="ellipse-outline" size={13} color={C.inkFaint} />
-                      <Text style={[s.hintText, { color: C.inkFaint }]}>
-                        Select a network to validate automatically
-                      </Text>
-                    </View>
-                  )}
-                </View>
-
-                <View style={s.mStep}>
-                  <View style={s.mStepHead}>
-                    <View style={s.mBadge}>
-                      <Text style={s.mBadgeText}>2</Text>
-                    </View>
-                    <Text style={s.mStepTitle}>Select Network</Text>
-                    {inlineValidation === "validating" && (
-                      <Text style={s.autoValidatingLabel}>Auto-validating…</Text>
-                    )}
-                  </View>
-                  {NETWORK_CONFIGS.map((network) => (
-                    <NetCard
-                      key={network.id}
-                      network={network}
-                      selected={selectedNetwork?.id === network.id}
-                      onPick={handleNetworkSelect}
-                      disabled={inlineValidation === "validating"}
-                    />
-                  ))}
-                </View>
-
-                <ValidationStatusBanner
-                  validationState={inlineValidation}
-                  accountName={accountHoldName}
-                  onRetry={handleRetryValidation}
-                />
-
-                <TouchableOpacity
-                  activeOpacity={canPay ? 0.85 : 1}
-                  disabled={!canPay || payBusy}
-                  onPress={handlePay}
-                  style={[s.payBtn, (!canPay || payBusy) && s.payBtnOff]}
-                >
-                  {payBusy ? (
-                    <View style={s.payBtnInner}>
-                      <ActivityIndicator color={C.white} size="small" />
-                      <Text style={s.payBtnText}>Sending request…</Text>
-                    </View>
-                  ) : (
-                    <View style={s.payBtnInner}>
-                      <Ionicons
-                        name={canPay ? "card-outline" : "lock-closed-outline"}
-                        size={18}
-                        color={C.white}
-                      />
-                      <Text style={s.payBtnText}>
-                        {inlineValidation === "validating"
-                          ? "Validating…"
-                          : inlineValidation === "success"
-                          ? `Pay ${money(grandTotal)}`
-                          : inlineValidation === "failed"
-                          ? "Validation Failed – Retry Above"
-                          : "Complete Fields to Pay"}
-                      </Text>
-                    </View>
-                  )}
-                </TouchableOpacity>
-
-                <View style={s.helpCard}>
-                  <View style={s.helpHead}>
-                    <Ionicons name="bulb-outline" size={15} color={C.amber} />
-                    <Text style={s.helpTitle}>How It Works</Text>
-                  </View>
-                  {[
-                    "Enter your MoMo number – network detected automatically",
-                    "Your account is validated automatically",
-                    "Tap Pay once validation succeeds",
-                    "Approve the prompt on your phone",
-                    "Your order is confirmed instantly after payment",
-                  ].map((text, index) => (
-                    <View key={index} style={s.helpLine}>
-                      <View style={s.helpDot} />
-                      <Text style={s.helpText}>{text}</Text>
-                    </View>
-                  ))}
-                </View>
-              </>
-            )}
-
-            {modalPhase === "pending" && (
-              <View style={s.statusBox}>
-                <Animated.View style={[s.pulseRing, { transform: [{ scale: pulse }] }]}>
-                  <View style={s.pulseCore}>
-                    <Ionicons name="phone-portrait" size={32} color={C.brand} />
-                  </View>
-                </Animated.View>
-                <Text style={s.statusTitle}>Approve on Your Phone</Text>
-                <Text style={s.statusSub}>A payment prompt has been sent</Text>
-                <View style={s.statusMeta}>
-                  <View style={s.infoLine}>
-                    <Text style={s.infoLabel}>Number</Text>
-                    <Text style={s.infoVal}>{momo}</Text>
-                  </View>
-                  <View style={s.infoLine}>
-                    <Text style={s.infoLabel}>Network</Text>
-                    <Text style={s.infoVal}>{selectedNetwork?.name}</Text>
-                  </View>
-                  <View style={s.infoLine}>
-                    <Text style={s.infoLabel}>Amount</Text>
-                    <Text style={[s.infoVal, { color: C.brand, fontWeight: "800" }]}>
-                      {money(grandTotal)}
-                    </Text>
-                  </View>
-                </View>
-                <View style={s.tickWrap}>
-                  <View style={s.barTrack}>
-                    <View
-                      style={[
-                        s.barFill,
-                        {
-                          width: `${Math.max(0, Math.min(1, tick / TIMER_SECONDS)) * 100}%`,
-                          backgroundColor: C.brand,
-                        },
-                      ]}
-                    />
-                  </View>
-                  <Text style={s.tickText}>
-                    {tick > 0 ? `${tick}s remaining` : "Checking…"}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {modalPhase === "success" && (
-              <View style={s.statusBox}>
-                <View style={[s.statusBubble, { backgroundColor: C.greenGhost }]}>
-                  <Ionicons name="checkmark-circle" size={68} color={C.green} />
-                </View>
-                <Text style={[s.statusTitle, { color: C.green }]}>Payment Successful!</Text>
-                <Text style={s.statusSub}>Processing your order…</Text>
-                {loading.networkDispatch && (
-                  <View style={s.dispatchingStatus}>
-                    <ActivityIndicator size="small" color={C.brand} style={{ marginTop: 18 }} />
-                  </View>
-                )}
-              </View>
-            )}
-
-            {modalPhase === "failed" && (
-              <View style={s.statusBox}>
-                <View style={[s.statusBubble, { backgroundColor: C.redGhost }]}>
-                  <Ionicons name="close-circle" size={68} color={C.red} />
-                </View>
-                <Text style={[s.statusTitle, { color: C.red }]}>Payment Not Completed</Text>
-                <Text style={s.statusSub}>
-                  {authError
-                    ? "Authentication failed — please contact support"
-                    : error?.status === 503
-                    ? "Service temporarily unavailable"
-                    : "Check the alert above for options"}
-                </Text>
-                {error?.status === 503 && retryAttempts > 0 && (
-                  <Text style={s.retryText}>Retry attempts: {retryAttempts}</Text>
-                )}
-              </View>
-            )}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+          {renderDeliveryCard()}
+          {renderRecipientCard()}
+          {renderPaymentCard()}
+          {renderSummaryCard()}
+        </>
+      )}
+    </ScrollView>
   );
 
-  /* ── Price-update modal ──────────────────────────────── */
-  const renderPriceUpdateModal = () => (
-    <Modal
-      visible={priceUpdateOpen}
-      transparent
-      animationType="fade"
-      onRequestClose={goHomeAfterPriceUpdate}
-    >
-      <View style={s.priceUpdateOverlay}>
-        <View style={s.priceUpdateCard}>
-          <View style={s.priceUpdateIconWrap}>
-            <Ionicons name="pricetag-outline" size={28} color={C.amber} />
-          </View>
-          <Text style={s.priceUpdateTitle}>Price Update Detected</Text>
-          <Text style={s.priceUpdateMessage}>{priceUpdateMessage}</Text>
-          <TouchableOpacity
-            style={s.priceUpdateButton}
-            onPress={goHomeAfterPriceUpdate}
-            activeOpacity={0.85}
-          >
-            <Text style={s.priceUpdateButtonText}>Continue to Home</Text>
-            <Ionicons name="arrow-forward" size={17} color={C.white} />
-          </TouchableOpacity>
-        </View>
-      </View>
-    </Modal>
-  );
-
-  return (
-    <View style={s.root}>
-      <Modal
-        visible={busy}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={() => {}}
-      >
-        <View style={s.busyOverlay}>
-          <View style={s.busyBox}>
-            <ActivityIndicator size="large" color={C.brand} />
-            <Text style={s.busyTitle}>Processing Order</Text>
-            <Text style={s.busySub}>Please wait…</Text>
+  const renderPaymentModal = () => (
+    <>
+      <View style={styles.paymentModalHeader}>
+        <View style={styles.modalBrandRow}>
+          <Image
+            source={require('../../assets/frankoIcon.png')}
+            style={styles.frankoLogo}
+            resizeMode="contain"
+          />
+          <View style={styles.flexOne}>
+            <Text style={styles.modalBrandTitle}>Franko Trading</Text>
+            <Text style={styles.modalReference}>{orderId || 'Mobile Money payment'}</Text>
           </View>
         </View>
-      </Modal>
-
-      <View style={[s.header, { paddingTop: 10 }]}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          style={s.hBack}
-          activeOpacity={0.7}
-        >
-          <Ionicons name="chevron-back" size={20} color={C.white} />
-        </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={s.hTitle}>Checkout</Text>
-         
-        </View>
-        <View style={s.hBag}>
-          <Ionicons name="bag-handle-outline" size={19} color={C.white} />
-          {cartItems.length > 0 && (
-            <View style={s.hBagBadge}>
-              <Text style={s.hBagBadgeText}>{cartItems.length}</Text>
-            </View>
-          )}
+        <View style={styles.modalAmountWrap}>
+          <Text style={styles.modalAmountLabel}>Amount</Text>
+          <Text style={styles.modalAmount}>{money(displayTotal)}</Text>
         </View>
       </View>
-
-      <View style={s.stepStrip} accessibilityLabel="Checkout sections: delivery, payment, review">
-        {[
-          { number: '1', label: 'DELIVERY' },
-          { number: '2', label: 'PAYMENT' },
-          { number: '3', label: 'REVIEW' },
-        ].map((step, index) => (
-          <React.Fragment key={step.number}>
-            {index > 0 && <View style={s.stepLine} />}
-            <View style={s.stepItem}><View style={s.stepNumber}><Text style={s.stepNumberText}>{step.number}</Text></View><Text style={s.stepLabel}>{step.label}</Text></View>
-          </React.Fragment>
-        ))}
-      </View>
-      <Animated.ScrollView
-        style={[{ flex: 1 }, { opacity: fade }]}
-        contentContainerStyle={{ padding: 14, paddingBottom: 28, alignItems: "center" }}
+      <ScrollView
+        style={styles.modalScroll}
+        contentContainerStyle={styles.modalContent}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        {renderDelivery()}
-        {renderPayment()}
-        {renderSummary()}
-      </Animated.ScrollView>
+        {error ? (
+          <View style={styles.warningBanner}>
+            <Ionicons name="warning-outline" size={18} color={COLORS.amber} />
+            <Text style={styles.warningText}>{error}</Text>
+          </View>
+        ) : null}
 
-      <View
-        style={[
-          s.bottom,
-          {
-            paddingBottom:
-              Platform.OS === "ios" ? Math.max(insets.bottom, 14) : 14,
-          },
-        ]}
-      >
-        <View>
-          <Text style={s.botLabel}>Total</Text>
-          <Text style={s.botAmount}>{money(displayTotal)}</Text>
+        <View style={styles.modalSection}>
+          <View style={styles.modalStepHeading}>
+            <View style={styles.sectionIcon}>
+              <Ionicons name="phone-portrait-outline" size={17} color={COLORS.green} />
+            </View>
+            <Text style={styles.modalSectionTitle}>Mobile Money number</Text>
+          </View>
+          <IconInput
+            icon="phone-portrait-outline"
+            value={momoNumber}
+            onChangeText={handleMomoNumberChange}
+            placeholder="e.g. 024 123 4567"
+            keyboardType="phone-pad"
+            autoComplete="tel"
+            editable={!busy && !otpBusy}
+            trailing={
+              normalizedMomoMsisdn ? (
+                <Ionicons name="checkmark-circle" size={18} color={COLORS.green} />
+              ) : null
+            }
+          />
+          {String(momoNumber || '').trim() && !normalizedMomoMsisdn ? (
+            <Text style={styles.inlineError}>
+              Enter a valid Ghana Mobile Money number (MTN, Telecel or AT).
+            </Text>
+          ) : null}
+          {isMomoVerified ? (
+            <AddedPill text="This number has already been OTP verified" />
+          ) : null}
         </View>
+
+        <View style={styles.modalSection}>
+          <View style={styles.modalStepHeading}>
+            <View style={styles.sectionIcon}>
+              <Ionicons name="cellular-outline" size={17} color={COLORS.green} />
+            </View>
+            <Text style={styles.modalSectionTitle}>Select network</Text>
+          </View>
+          <View style={styles.networkRow}>
+            {NETWORK_OPTIONS.map((option) => {
+              const selected = network === option.value;
+              return (
+                <TouchableOpacity
+                  key={option.value}
+                  style={[
+                    styles.networkTile,
+                    selected && {
+                      backgroundColor: option.surface,
+                      borderColor: option.tint,
+                    },
+                  ]}
+                  onPress={() => handleSelectNetwork(option.value)}
+                  disabled={busy || otpBusy}
+                  activeOpacity={0.82}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                >
+                  <Image source={option.logo} style={styles.networkLogo} resizeMode="contain" />
+                  <Text
+                    style={[styles.networkName, selected && { color: option.tint }]}
+                    numberOfLines={1}
+                  >
+                    {option.shortName}
+                  </Text>
+                  {selected ? (
+                    <View style={[styles.networkCheck, { backgroundColor: option.tint }]}>
+                      <Ionicons name="checkmark" size={11} color={COLORS.white} />
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {validatingAccount ? (
+          <View style={[styles.accountStatus, styles.accountChecking]}>
+            <ActivityIndicator size="small" color={COLORS.amber} />
+            <Text style={styles.accountStatusText}>
+              Validating the number with {networkInfo?.name || 'the network'}…
+            </Text>
+          </View>
+        ) : accountValidated ? (
+          <View style={[styles.accountStatus, styles.accountValid]}>
+            <Ionicons name="checkmark-circle" size={19} color={COLORS.green} />
+            <Text style={styles.accountStatusText}>
+              {subscriberName || 'Mobile Money account verified'}
+            </Text>
+          </View>
+        ) : accountValidationError ? (
+          <View style={[styles.accountStatus, styles.accountInvalid]}>
+            <Ionicons name="warning-outline" size={19} color={COLORS.red} />
+            <Text style={[styles.accountStatusText, styles.accountInvalidText]}>
+              {accountValidationError}
+            </Text>
+            {normalizedMomoMsisdn && network ? (
+              <TouchableOpacity
+                onPress={retryAccountValidation}
+                disabled={validatingAccount || busy || otpBusy}
+              >
+                <Text style={styles.retryLink}>Retry</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+
+        {waitingForOtpCooldown ? (
+          <View style={styles.inlineNotice}>
+            <Ionicons name="time-outline" size={18} color={COLORS.amber} />
+            <Text style={styles.inlineNoticeText}>
+              Please wait {otpResendTimer}s before requesting a new OTP.
+            </Text>
+          </View>
+        ) : null}
+
         <TouchableOpacity
-          style={[s.botBtn, busy && { opacity: 0.5 }]}
-          onPress={checkout}
-          disabled={busy}
+          style={[
+            styles.primaryButton,
+            (!accountValidated ||
+              validatingAccount ||
+              busy ||
+              otpBusy ||
+              waitingForOtpCooldown) &&
+              styles.buttonDisabled,
+          ]}
+          onPress={handlePayNow}
+          disabled={
+            !accountValidated ||
+            validatingAccount ||
+            busy ||
+            otpBusy ||
+            waitingForOtpCooldown
+          }
           activeOpacity={0.85}
         >
-          <Text style={s.botBtnText}>Place Order</Text>
-          <Ionicons name="arrow-forward-circle" size={18} color={C.white} />
+          {otpBusy ? (
+            <ActivityIndicator size="small" color={COLORS.white} />
+          ) : (
+            <Ionicons name="shield-checkmark-outline" size={19} color={COLORS.white} />
+          )}
+          <Text style={styles.primaryButtonText}>
+            {otpBusy
+              ? 'Sending / verifying OTP…'
+              : busy
+                ? 'Sending payment prompt…'
+                : `Pay Now · ${money(displayTotal)}`}
+          </Text>
         </TouchableOpacity>
-      </View>
 
-      <LocationsModal
-        isVisible={locOpen}
-        onClose={() => setLocOpen(false)}
-        onLocationSelect={pickLoc}
-        selectedLocation={loc}
-      />
-      {renderModal()}
-      {renderPriceUpdateModal()}
+        <View style={styles.securityNote}>
+          <Ionicons name="lock-closed-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.securityNoteText}>Secured by GhIPSS · Transflow</Text>
+        </View>
+
+        {!busy && !otpBusy ? (
+          <TouchableOpacity style={styles.modalBackLink} onPress={handlePaymentModalClose}>
+            <Ionicons name="arrow-back" size={16} color={COLORS.muted} />
+            <Text style={styles.modalBackText}>Back to checkout</Text>
+          </TouchableOpacity>
+        ) : null}
+      </ScrollView>
+    </>
+  );
+
+  const renderOtpModal = () => (
+    <>
+      <View style={styles.paymentModalHeader}>
+        <View style={styles.modalBrandRow}>
+          <Image
+            source={require('../../assets/frankoIcon.png')}
+            style={styles.frankoLogo}
+            resizeMode="contain"
+          />
+          <View style={styles.flexOne}>
+            <Text style={styles.modalBrandTitle}>Franko Trading</Text>
+            <Text style={styles.modalReference}>Mobile Money OTP verification</Text>
+          </View>
+        </View>
+        <View style={styles.modalAmountWrap}>
+          <Text style={styles.modalAmountLabel}>Amount</Text>
+          <Text style={styles.modalAmount}>{money(displayTotal)}</Text>
+        </View>
+      </View>
+      <ScrollView
+        style={styles.modalScroll}
+        contentContainerStyle={styles.modalContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.otpIntro}>
+          <Text style={styles.otpIntroText}>
+            Enter the 6-digit code sent via SMS to verify your Mobile Money number.
+          </Text>
+          <View style={styles.otpTargetPill}>
+            <Ionicons name="phone-portrait-outline" size={17} color={COLORS.green} />
+            <Text style={styles.otpTargetText}>{otpTargetNumber || momoNumber}</Text>
+            {activeNetwork ? (
+              <Text style={styles.otpNetworkPill}>{activeNetwork.name}</Text>
+            ) : null}
+          </View>
+          {subscriberName ? (
+            <Text style={styles.accountNameCaption}>Account: {subscriberName}</Text>
+          ) : null}
+        </View>
+
+        {otpError ? (
+          <View style={styles.warningBanner}>
+            <Ionicons name="warning-outline" size={18} color={COLORS.amber} />
+            <Text style={styles.warningText}>{otpError}</Text>
+          </View>
+        ) : null}
+        {otpNotice ? (
+          <View style={styles.successBanner}>
+            <Ionicons name="checkmark-circle-outline" size={18} color={COLORS.green} />
+            <Text style={styles.successBannerText}>{otpNotice}</Text>
+          </View>
+        ) : null}
+        {promptCountdown > 0 ? (
+          <View style={[styles.accountStatus, styles.accountValid]}>
+            <Ionicons name="checkmark-circle" size={19} color={COLORS.green} />
+            <Text style={styles.accountStatusText}>
+              OTP verified. Sending your payment prompt in {promptCountdown}s…
+            </Text>
+          </View>
+        ) : null}
+
+        <TextInput
+          value={otpCode}
+          onChangeText={(value) => setOtpCode(value.replace(/\D/g, '').slice(0, 6))}
+          placeholder="000000"
+          placeholderTextColor={COLORS.faint}
+          keyboardType="number-pad"
+          maxLength={6}
+          returnKeyType="done"
+          onSubmitEditing={confirmMoMoOtp}
+          editable={!otpBusy && !busy}
+          style={styles.otpInput}
+          textAlign="center"
+        />
+        <Text style={styles.otpHelpText}>
+          Once verified, your payment prompt will be sent within a few seconds.
+        </Text>
+
+        <TouchableOpacity
+          style={[
+            styles.primaryButton,
+            (otpBusy || busy || otpCode.length !== 6) && styles.buttonDisabled,
+          ]}
+          onPress={confirmMoMoOtp}
+          disabled={otpBusy || busy || otpCode.length !== 6}
+          activeOpacity={0.85}
+        >
+          {otpBusy || busy ? (
+            <ActivityIndicator size="small" color={COLORS.white} />
+          ) : (
+            <Ionicons name="shield-checkmark-outline" size={19} color={COLORS.white} />
+          )}
+          <Text style={styles.primaryButtonText}>
+            {promptCountdown > 0
+              ? 'Preparing payment prompt…'
+              : busy
+                ? 'Sending payment prompt…'
+                : otpBusy
+                  ? 'Verifying OTP…'
+                  : 'Verify OTP & send payment prompt'}
+          </Text>
+        </TouchableOpacity>
+
+        <View style={styles.otpActions}>
+          <TouchableOpacity
+            onPress={requestMoMoOtp}
+            disabled={otpBusy || busy || otpResendTimer > 0}
+            activeOpacity={0.8}
+          >
+            <Text
+              style={[
+                styles.otpLink,
+                (otpBusy || busy || otpResendTimer > 0) && styles.linkDisabled,
+              ]}
+            >
+              {otpResendTimer > 0 ? `Resend OTP in ${otpResendTimer}s` : 'Resend OTP'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={cancelOtpModal} disabled={otpBusy || busy} activeOpacity={0.8}>
+            <Text
+              style={[
+                styles.otpLink,
+                styles.otpBackLink,
+                (otpBusy || busy) && styles.linkDisabled,
+              ]}
+            >
+              Back to payment details
+            </Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.securityNote}>
+          <Ionicons name="lock-closed-outline" size={14} color={COLORS.muted} />
+          <Text style={styles.securityNoteText}>
+            Code valid for 15 minutes · Never share your OTP
+          </Text>
+        </View>
+      </ScrollView>
+    </>
+  );
+
+  const renderStatusContent = () => (
+    <View style={styles.statusContent}>
+      {stage === 'posting' ? (
+        <>
+          <View style={[styles.statusIcon, styles.statusSuccessIcon]}>
+            <Ionicons name="checkmark-circle" size={43} color={COLORS.green} />
+          </View>
+          <Text style={styles.statusTitle}>
+            {postingPaid ? 'Payment confirmed' : 'Order placed'}
+          </Text>
+          <Text style={styles.statusDescription}>
+            {postingPaid
+              ? 'Creating your order and preparing your confirmation…'
+              : 'Finalizing your order…'}
+          </Text>
+          <ActivityIndicator color={COLORS.green} style={styles.statusSpinner} />
+        </>
+      ) : stage === 'support' ? (
+        <>
+          <View style={[styles.statusIcon, styles.statusWarningIcon]}>
+            <Ionicons name="alert-circle-outline" size={43} color={COLORS.amber} />
+          </View>
+          <Text style={styles.statusTitle}>Order needs assistance</Text>
+          <Text style={styles.statusDescription}>{error}</Text>
+          <View style={styles.supportWarning}>
+            <Ionicons name="information-circle-outline" size={18} color={COLORS.amber} />
+            <Text style={styles.supportWarningText}>
+              Do not make another payment. Contact support with the reference above.
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={[styles.primaryButton, styles.fullWidth]}
+            onPress={() => navigation.navigate('CustomerService')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="headset-outline" size={19} color={COLORS.white} />
+            <Text style={styles.primaryButtonText}>Contact support</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.secondaryButton, styles.fullWidth]}
+            onPress={() => navigation.navigate('Home')}
+          >
+            <Text style={styles.secondaryButtonText}>Return to home</Text>
+          </TouchableOpacity>
+        </>
+      ) : (
+        <>
+          <View style={styles.pendingIconWrap}>
+            <View style={styles.pendingIconOuter} />
+            <ActivityIndicator size="large" color={COLORS.green} />
+            <View style={styles.pendingPhoneIcon}>
+              <Ionicons name="phone-portrait" size={22} color={COLORS.green} />
+            </View>
+          </View>
+          <Text style={styles.statusTitle}>Check your phone</Text>
+          <Text style={styles.statusDescription}>
+            We sent an authorization prompt to{' '}
+            <Text style={styles.inlineStrong}>{momoNumber}</Text> (
+            {activeNetwork?.name || 'Mobile Money'}).
+          </Text>
+          <View style={styles.referenceCard}>
+            <View style={styles.referenceItem}>
+              <Text style={styles.referenceLabel}>Reference</Text>
+              <Text style={styles.referenceValue}>{orderId}</Text>
+            </View>
+            <View style={styles.referenceDivider} />
+            <View style={styles.referenceItem}>
+              <Text style={styles.referenceLabel}>Amount</Text>
+              <Text style={styles.referenceValue}>{money(displayTotal)}</Text>
+            </View>
+          </View>
+          <View style={styles.promptInstructions}>
+            <Ionicons name="lock-closed-outline" size={18} color={COLORS.green} />
+            <Text style={styles.promptInstructionsText}>
+              Enter your MoMo PIN on your phone to complete payment.
+            </Text>
+          </View>
+
+          <View style={styles.waitingNote} accessibilityLiveRegion="polite">
+            <ActivityIndicator size="small" color={COLORS.green} />
+            <Text style={styles.waitingNoteText}>Checking for payment confirmation…</Text>
+          </View>
+        </>
+      )}
     </View>
+  );
+
+  const bottomBar = !loading && items.length && !keyboardOpen ? (
+    <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View style={styles.bottomBarInner}>
+        <View style={styles.bottomTotal}>
+          <View>
+            <Text style={styles.bottomTotalLabel}>Total to pay</Text>
+            <Text style={styles.bottomTotalMeta}>
+              {cartUnitCount} item{cartUnitCount === 1 ? '' : 's'}
+              {method === 'Mobile Money' ? ' · incl. MoMo fee' : ''}
+            </Text>
+          </View>
+          <Text style={styles.bottomTotalValue}>{money(displayTotal)}</Text>
+        </View>
+        <Pressable
+          style={({ pressed }) => [
+            styles.primaryButton,
+            styles.checkoutButton,
+            (busy || stage !== 'form') && styles.buttonDisabled,
+            pressed && { opacity: 0.92, transform: [{ scale: 0.99 }] },
+          ]}
+          onPress={begin}
+          disabled={busy || stage !== 'form'}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={COLORS.white} />
+          ) : (
+            <Ionicons
+              name={loggedIn ? 'bag-handle' : 'log-in-outline'}
+              size={18}
+              color={COLORS.white}
+            />
+          )}
+          <Text style={styles.primaryButtonText}>
+            {loggedIn ? 'Place order' : 'Sign in & place order'}
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  ) : null;
+
+  return (
+    <SafeAreaView edges={['top']} style={styles.safeArea}>
+      <View style={styles.screen}>
+        {/* Header */}
+        <View style={styles.pageHeader}>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={goBack}
+            activeOpacity={0.75}
+            accessibilityLabel="Go back"
+          >
+            <Ionicons name="arrow-back" size={18} color={COLORS.ink} />
+          </TouchableOpacity>
+          <View style={styles.pageHeaderCopy}>
+            <Text style={styles.pageTitle}>Checkout</Text>
+            <Text style={styles.pageSubtitle}>
+              {cartUnitCount} item{cartUnitCount === 1 ? '' : 's'} in your cart
+            </Text>
+          </View>
+        </View>
+
+        {loading ? (
+          <View style={styles.pageLoading}>
+            <ActivityIndicator size="large" color={COLORS.green} />
+            <Text style={styles.pageLoadingText}>Loading your checkout…</Text>
+          </View>
+        ) : (
+          renderForm()
+        )}
+
+        {bottomBar}
+
+        {busy && stage === 'form' ? renderLoadingOverlay() : null}
+
+        <LocationsModal
+          isVisible={locationModalVisible}
+          onClose={() => setLocationModalVisible(false)}
+          onLocationSelect={handleLocationSelect}
+          selectedLocation={selectedLocation}
+        />
+
+        {/* Required fields / validation alert */}
+        <Modal
+          visible={Boolean(validationAlert)}
+          transparent
+          animationType="fade"
+          statusBarTranslucent
+          onRequestClose={() => setValidationAlert(null)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.validationModalCard}>
+              <View style={styles.validationIconWrap}>
+                <Ionicons name="alert-circle" size={32} color={COLORS.amber} />
+              </View>
+              <Text style={styles.validationTitle}>
+                {validationAlert?.title || 'Required fields missing'}
+              </Text>
+              <Text style={styles.validationMessage}>{validationAlert?.message}</Text>
+              <TouchableOpacity
+                style={styles.validationBtn}
+                onPress={() => setValidationAlert(null)}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.validationBtnText}>OK, got it</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Mobile Money payment flow */}
+        <Modal
+          visible={paymentModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={handleModalRequestClose}
+          statusBarTranslucent
+        >
+          <View style={styles.modalBackdrop}>
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              style={styles.modalKeyboardContainer}
+            >
+              <View style={styles.modalCard}>
+                {stage === 'payment' ? renderPaymentModal() : null}
+                {stage === 'otp' ? renderOtpModal() : null}
+                {['pending', 'posting', 'support'].includes(stage) ? (
+                  <ScrollView
+                    style={styles.statusScroll}
+                    contentContainerStyle={styles.statusScrollContent}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {renderStatusContent()}
+                  </ScrollView>
+                ) : null}
+              </View>
+            </KeyboardAvoidingView>
+          </View>
+        </Modal>
+      </View>
+    </SafeAreaView>
   );
 };
 
-export default CheckoutScreen;
+const styles = createWebSafeStyles({
+  safeArea: { flex: 1, backgroundColor: COLORS.bg },
+  screen: { flex: 1, backgroundColor: COLORS.bg },
+  flexOne: { flex: 1 },
+  fullWidth: { alignSelf: 'stretch' },
 
-const s = createWebSafeStyles({
-  root: { flex: 1, backgroundColor: C.bg },
-  stepStrip: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.brandGhost, paddingHorizontal: 17, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: C.brandBorder },
-  stepItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  stepNumber: { width: 21, height: 21, borderRadius: 11, backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center' },
-  stepNumberText: { color: C.brandDark, fontSize: 10, fontWeight: '900' },
-  stepLabel: { color: C.brandDark, fontSize: 9, fontWeight: '900', letterSpacing: 0.1 },
-  stepLine: { flex: 1, height: 1, marginHorizontal: 7, backgroundColor: C.brandBorder },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: C.brand,
-    paddingHorizontal: 14,
-    paddingBottom: 12,
-    ...shadow("lg"),
+  /* Header */
+  pageHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderLight,
   },
-  hBack: {
+  backButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.borderLight,
+    marginRight: 10,
+  },
+  pageHeaderCopy: { flex: 1 },
+  pageTitle: { color: COLORS.ink, fontSize: 17, fontWeight: '900', letterSpacing: -0.3 },
+  pageSubtitle: { color: COLORS.muted, fontSize: 11, fontWeight: '600', marginTop: 0 },
+
+  /* Layout */
+  scroll: { flex: 1 },
+  scrollContent: {
+    padding: 14,
+    paddingBottom: 24,
+    gap: 14,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+  },
+  pageLoading: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
+  pageLoadingText: { color: COLORS.muted, fontSize: 14, fontWeight: '600' },
+
+  /* Section cards */
+  card: {
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderLight,
+  },
+  cardTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '900', letterSpacing: -0.2 },
+  cardSubtitle: { color: COLORS.muted, fontSize: 12, fontWeight: '500', marginTop: 1 },
+  cardBody: { padding: 16 },
+  sectionIcon: {
     width: 34,
     height: 34,
     borderRadius: 11,
-    backgroundColor: "rgba(255,255,255,0.15)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
+    backgroundColor: COLORS.greenLight,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  hTitle: { color: C.white, fontSize: 19, fontWeight: "800" },
-  hSec: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 2 },
-  hSecText: { color: C.brandLight, fontSize: 10, fontWeight: "600" },
-  hBag: { position: "relative", padding: 4 },
-  hBagBadge: {
-    position: "absolute",
-    top: -3,
-    right: -5,
-    backgroundColor: C.red,
-    borderRadius: 9,
-    minWidth: 16,
-    height: 16,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 3,
-  },
-  hBagBadgeText: { color: C.white, fontSize: 9, fontWeight: "800" },
-  card: {
-    width: '100%',
-    maxWidth: 720,
-    backgroundColor: C.card,
+  sectionIconDone: { backgroundColor: COLORS.green },
+
+  /* Delivery */
+  selectedLocation: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 12,
     borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
+    backgroundColor: COLORS.greenLight,
     borderWidth: 1,
-    borderColor: C.line,
-    ...shadow("sm"),
+    borderColor: COLORS.greenBorder,
+    marginBottom: 14,
   },
-  summaryWrap: { width: '100%', maxWidth: 720 },
-  cardHeader: { flexDirection: "row", alignItems: "center", marginBottom: 16 },
-  cardIconWrap: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: C.brandLight,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 10,
-  },
-  cardTitle: { flex: 1, fontSize: 16, fontWeight: "900", color: C.ink },
-  cardBadge: {
-    backgroundColor: C.brandGhost,
+  selectedLocationIcon: {
+    width: 36,
+    height: 36,
     borderRadius: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  cardBadgeText: { fontSize: 11, fontWeight: "800", color: C.brand },
-  fieldWrap: { marginBottom: 12 },
-  fieldLabel: { fontSize: 12, fontWeight: "700", color: C.inkSoft, marginBottom: 6 },
-  fieldBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: C.cardAlt,
-    borderWidth: 1.5,
-    borderColor: C.line,
-    borderRadius: 13,
-    overflow: "hidden",
+  selectedLocationTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '800', lineHeight: 20 },
+  selectedLocationMeta: { color: COLORS.green, fontSize: 11, fontWeight: '700', marginTop: 2 },
+  selectedLocationFee: { color: COLORS.muted, fontSize: 12, fontWeight: '600', marginTop: 3 },
+  emptyLocation: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#FCD34D',
+    backgroundColor: COLORS.amberLight,
+    marginBottom: 14,
   },
-  fieldInput: {
+  emptyLocationText: { color: COLORS.amber, fontSize: 13, fontWeight: '700', flex: 1 },
+  deliveryActions: { flexDirection: 'row', gap: 10 },
+  actionTile: {
     flex: 1,
-    fontSize: 14,
-    fontWeight: "500",
-    color: C.ink,
-    paddingHorizontal: 12,
-    paddingVertical: Platform.OS === "ios" ? 13 : 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: COLORS.greenBorder,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 10,
   },
-  fieldError: { fontSize: 11, color: C.red, fontWeight: "600", marginTop: 4 },
-  addrRow: { flexDirection: "row", gap: 8, alignItems: "center" },
-  locBtn: {
-    flexDirection: "row",
-    alignItems: "center",
+  actionTileActive: { backgroundColor: COLORS.green, borderColor: COLORS.green },
+  actionTileText: { color: COLORS.green, fontSize: 13, fontWeight: '800' },
+  actionTileTextActive: { color: COLORS.white },
+  actionTileDisabled: { opacity: 0.45 },
+
+  textAreaWrap: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    paddingLeft: 12,
+    paddingRight: 10,
+  },
+  textAreaWrapValid: { borderColor: COLORS.green, backgroundColor: COLORS.greenLight },
+  textArea: {
+    flex: 1,
+    minHeight: 72,
+    color: COLORS.ink,
+    fontSize: 14,
+    fontWeight: '600',
+    paddingVertical: 12,
+  },
+  textAreaCheck: { marginTop: 12 },
+  addedRow: { marginTop: 8, flexDirection: 'row' },
+  addedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
     gap: 5,
-    backgroundColor: C.brand,
+    backgroundColor: COLORS.greenLight,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: COLORS.greenBorder,
+  },
+  addedPillText: { color: COLORS.green, fontSize: 11, fontWeight: '800' },
+  helperText: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 8 },
+
+  /* Warnings & banners */
+  warningBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: COLORS.amberLight,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 11,
-    borderRadius: 13,
   },
-  locBtnText: { color: C.white, fontSize: 11, fontWeight: "800" },
-  toggle: { flexDirection: "row", alignItems: "center", gap: 5, marginBottom: 12 },
-  toggleText: { color: C.brand, fontWeight: "700", fontSize: 12 },
-  pmCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1.5,
-    borderColor: C.line,
+  warningText: { flex: 1, color: '#92400E', fontSize: 12, lineHeight: 18, fontWeight: '600' },
+  authBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
     borderRadius: 14,
-    padding: 12,
-    marginBottom: 8,
-    backgroundColor: C.cardAlt,
+    padding: 14,
   },
-  pmCardOn: { borderColor: C.brand, backgroundColor: C.brandGhost, borderLeftWidth: 4 },
-  pmIconBox: {
+  authIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  authTitle: { color: COLORS.greenDark, fontSize: 14, fontWeight: '800' },
+  authDescription: { color: '#166534', fontSize: 12, lineHeight: 17, marginTop: 2 },
+  authButton: {
+    backgroundColor: COLORS.green,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  authButtonText: { color: COLORS.white, fontSize: 12, fontWeight: '800' },
+
+  /* Recipient */
+  recipientToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 6,
+  },
+  toggleTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  toggleCaption: { color: COLORS.muted, fontSize: 11, marginTop: 2 },
+  fieldLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '800', marginBottom: 6, marginTop: 12 },
+  required: { color: COLORS.red, fontWeight: '900' },
+  optional: { color: COLORS.faint, fontWeight: '600', fontSize: 11 },
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 48,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    backgroundColor: COLORS.white,
+  },
+  inputBare: {
+    flex: 1,
+    color: COLORS.ink,
+    fontSize: 15,
+    fontWeight: '600',
+    paddingVertical: 10,
+  },
+  input: {
+    minHeight: 48,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  noteInput: { minHeight: 72, paddingTop: 10 },
+
+  /* Payment */
+  paymentOptions: { gap: 10 },
+  paymentOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 14,
+    padding: 14,
+    backgroundColor: COLORS.white,
+  },
+  paymentOptionActive: { borderColor: COLORS.green, backgroundColor: COLORS.greenLight },
+  paymentIconWrap: {
     width: 40,
     height: 40,
-    borderRadius: 10,
-    backgroundColor: C.lineLight,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 10,
+    borderRadius: 12,
+    backgroundColor: COLORS.greenLight,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  pmIconBoxOn: { backgroundColor: C.brandLight },
-  pmTitle: { fontSize: 13, fontWeight: "700", color: C.ink },
-  pmSub: { fontSize: 10, color: C.inkFaint, marginTop: 2 },
-  radio: {
+  paymentIconWrapActive: { backgroundColor: COLORS.green },
+  paymentOptionTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  paymentOptionCaption: { color: COLORS.muted, fontSize: 12, marginTop: 2 },
+  radioOuter: {
     width: 20,
     height: 20,
     borderRadius: 10,
     borderWidth: 2,
-    borderColor: C.inkGhost,
-    alignItems: "center",
-    justifyContent: "center",
+    borderColor: COLORS.faint,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  radioDot: { width: 10, height: 10, borderRadius: 5 },
+  radioOuterActive: { borderColor: COLORS.green },
+  radioInner: { width: 10, height: 10, borderRadius: 5, backgroundColor: COLORS.green },
+
+  /* Summary */
+  itemsList: { marginBottom: 6 },
   itemRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    padding: 9,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: C.line,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderLight,
+  },
+  productImage: {
+    width: 52,
+    height: 52,
     borderRadius: 10,
-    backgroundColor: C.cardAlt,
-    marginBottom: 8,
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
   },
-  itemImg: { width: 58, height: 58, borderRadius: 8, backgroundColor: C.brandGhost },
-  itemImgFallback: {
-    width: 58,
-    height: 58,
-    borderRadius: 8,
-    backgroundColor: C.brandGhost,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  itemName: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: C.ink,
-    lineHeight: 17,
-    marginBottom: 3,
-  },
-  itemMeta: { flexDirection: "row", alignItems: "center", gap: 8 },
-  qtyTag: { backgroundColor: C.brandLight, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 2 },
-  qtyTagText: { fontSize: 10, fontWeight: "700", color: C.brand },
-  unitPrice: { fontSize: 10, color: C.inkFaint, fontWeight: "600" },
-  itemTotal: { fontSize: 14, fontWeight: "800", color: C.ink },
-  divider: { borderBottomWidth: 1, borderBottomColor: C.line, marginVertical: 10 },
-  sumLine: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 5 },
-  sumLabel: { fontSize: 13, fontWeight: "600", color: C.inkMuted },
-  sumVal: { fontSize: 13, fontWeight: "700", color: C.ink },
+  productPlaceholder: { justifyContent: 'center', alignItems: 'center' },
+  itemInfo: { flex: 1, minWidth: 0 },
+  itemName: { color: COLORS.ink, fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  itemUnit: { color: COLORS.muted, fontSize: 12, fontWeight: '600', marginTop: 2 },
+  itemPrice: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+
+  totals: { paddingTop: 8 },
   totalRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingVertical: 6,
   },
-  totalLabel: { fontSize: 16, fontWeight: "900", color: C.ink },
-  totalHint: { fontSize: 10, color: C.inkFaint, fontWeight: "600", marginTop: 2 },
-  totalVal: { fontSize: 18, fontWeight: "900", color: C.red },
-  notice: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 6,
-    backgroundColor: C.blueGhost,
-    borderWidth: 1,
-    borderColor: C.blueBorder,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
-  },
-  noticeText: { flex: 1, fontSize: 11, color: C.blue, fontWeight: "600", lineHeight: 16 },
-  dispatchStatusCard: {
-    backgroundColor: C.card,
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 12,
-    ...shadow("sm"),
-  },
-  dispatchHeader: { flexDirection: "row", alignItems: "center", marginBottom: 12 },
-  dispatchTitle: { flex: 1, fontSize: 14, fontWeight: "700", color: C.ink, marginLeft: 8 },
-  dispatchSummaryBadge: { backgroundColor: C.brand, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
-  dispatchSummaryText: { fontSize: 11, fontWeight: "700", color: C.white },
-  dispatchLoadingStatus: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 },
-  dispatchLoadingText: { fontSize: 12, color: C.inkMuted, fontWeight: "500" },
-  dispatchResultsList: { marginTop: 8 },
-  dispatchResultItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    backgroundColor: C.cardAlt,
-    borderRadius: 8,
-    marginBottom: 6,
-  },
-  dispatchResultContent: { flex: 1 },
-  dispatchResultNetwork: { fontSize: 12, fontWeight: "600", color: C.ink },
-  dispatchResultTime: { fontSize: 10, color: C.inkMuted, marginTop: 1 },
-  dispatchResultStatus: { flexDirection: "row", alignItems: "center", gap: 4 },
-  dispatchResultText: { fontSize: 11, fontWeight: "600" },
-  dispatchResultDuration: { fontSize: 9, color: C.inkFaint, marginLeft: 4 },
-  bottom: {
-    maxWidth: 760,
-    width: '100%',
-    alignSelf: 'center',
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: C.white,
-    paddingHorizontal: 18,
+  totalLabel: { color: COLORS.muted, fontSize: 13, fontWeight: '600' },
+  totalValue: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  freeDeliveryValue: { color: COLORS.green },
+  naDeliveryValue: { color: COLORS.amber },
+  grandTotalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: C.line,
-    ...shadow("lg"),
+    borderTopColor: COLORS.border,
   },
-  botLabel: { fontSize: 11, color: C.inkFaint, fontWeight: "600" },
-  botAmount: { fontSize: 18, fontWeight: "900", color: C.ink, marginTop: 1 },
-  botBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-    backgroundColor: C.brand,
-    paddingHorizontal: 24,
-    paddingVertical: 14,
-    borderRadius: 8,
-    ...shadow("brand"),
-  },
-  botBtnText: { color: C.white, fontSize: 14, fontWeight: "800" },
-  busyOverlay: {
-    flex: 1,
-    backgroundColor: C.overlay,
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 24,
-  },
-  busyBox: { backgroundColor: C.white, padding: 26, borderRadius: 18, alignItems: "center", ...shadow("lg") },
-  busyTitle: { marginTop: 12, fontSize: 15, fontWeight: "800", color: C.ink },
-  busySub: { marginTop: 3, fontSize: 12, color: C.inkMuted },
-  mOverlay: { flex: 1, backgroundColor: C.overlay, justifyContent: "flex-end" },
-  mSheet: {
-    backgroundColor: C.white,
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    maxHeight: "92%",
-    ...shadow("lg"),
-  },
-  mDrag: { width: 36, height: 4, borderRadius: 2, backgroundColor: C.inkGhost, alignSelf: "center", marginTop: 10, marginBottom: 4 },
-  mClose: { position: "absolute", top: 8, right: 12, zIndex: 10, padding: 6 },
-  mBrand: { alignItems: "center", marginTop: 6, marginBottom: 12 },
-  mLogo: { width: 90, height: 36 },
-  mBrandText: { fontSize: 12, fontWeight: "800", color: C.inkSoft, marginTop: 4 },
-  mAmountBox: {
-    backgroundColor: C.brandGhost,
-    borderWidth: 1.5,
-    borderColor: C.brandBorder,
+  grandTotalLabel: { color: COLORS.ink, fontSize: 15, fontWeight: '900' },
+  grandTotalValue: { color: COLORS.green, fontSize: 20, fontWeight: '900' },
+
+  /* Empty cart */
+  emptyCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+    backgroundColor: COLORS.white,
     borderRadius: 16,
-    padding: 16,
-    alignItems: "center",
-    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginTop: 12,
   },
-  mAmountLabel: { fontSize: 10, fontWeight: "800", color: C.inkFaint, textTransform: "uppercase", letterSpacing: 0.5 },
-  mAmountVal: { fontSize: 24, fontWeight: "900", color: C.brandDark, marginTop: 3 },
-  mBreakdown: { backgroundColor: "rgba(5,150,105,0.08)", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4, marginTop: 8 },
-  mBreakdownText: { fontSize: 10, fontWeight: "700", color: C.brandDark },
-  mRefWrap: { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 6 },
-  mRefText: { fontSize: 10, color: C.inkFaint, fontWeight: "600" },
-  mStep: { backgroundColor: C.cardAlt, borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: C.line },
-  mStepHead: { flexDirection: "row", alignItems: "center", marginBottom: 12 },
-  mBadge: { width: 24, height: 24, borderRadius: 12, backgroundColor: C.brand, alignItems: "center", justifyContent: "center", marginRight: 8 },
-  mBadgeText: { color: C.white, fontSize: 12, fontWeight: "800" },
-  mStepTitle: { flex: 1, fontSize: 13, fontWeight: "800", color: C.ink },
-  autoValidatingLabel: { fontSize: 10, fontWeight: "600", color: C.brand, fontStyle: "italic" },
-  momoRow: { flexDirection: "row", alignItems: "center", backgroundColor: C.white, borderWidth: 1.5, borderColor: C.line, borderRadius: 13, paddingHorizontal: 12 },
-  momoInput: { flex: 1, fontSize: 17, fontWeight: "600", color: C.ink, paddingVertical: 12 },
-  hintRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 6 },
-  hintText: { fontSize: 11, fontWeight: "600" },
-  netCard: { flexDirection: "row", alignItems: "center", backgroundColor: C.white, borderWidth: 2, borderColor: C.line, borderRadius: 13, padding: 12, marginBottom: 8 },
-  netLogo: { width: 38, height: 38, borderRadius: 9 },
-  netName: { fontSize: 13, fontWeight: "700", color: C.ink },
-  netSub: { fontSize: 10, color: C.inkFaint, marginTop: 1 },
-  vBanner: { borderRadius: 12, padding: 14, marginBottom: 14, borderWidth: 1.5 },
-  vBannerRow: { flexDirection: "row", alignItems: "flex-start" },
-  vBannerTitle: { fontSize: 13, fontWeight: "700" },
-  vBannerSub: { fontSize: 11, color: C.inkMuted, marginTop: 3, lineHeight: 16 },
-  vRetryBtn: { flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: C.brand, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, marginLeft: 10, alignSelf: "flex-start" },
-  vRetryText: { color: C.white, fontSize: 11, fontWeight: "700" },
-  payBtn: { backgroundColor: C.brand, borderRadius: 14, paddingVertical: 15, alignItems: "center", justifyContent: "center", marginBottom: 14, ...shadow("brand") },
-  payBtnOff: { backgroundColor: C.inkGhost, ...Platform.select({ ios: { shadowOpacity: 0 }, android: { elevation: 0 } }) },
-  payBtnInner: { flexDirection: "row", alignItems: "center", gap: 8 },
-  payBtnText: { color: C.white, fontSize: 16, fontWeight: "800" },
-  helpCard: { backgroundColor: C.amberGhost, borderWidth: 1, borderColor: C.amberBorder, borderRadius: 13, padding: 14 },
-  helpHead: { flexDirection: "row", alignItems: "center", gap: 7, marginBottom: 10 },
-  helpTitle: { fontSize: 12, fontWeight: "800", color: "#92400E" },
-  helpLine: { flexDirection: "row", alignItems: "flex-start", marginBottom: 7, gap: 8 },
-  helpDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.amber, marginTop: 5 },
-  helpText: { flex: 1, fontSize: 11, color: "#78350F", lineHeight: 16 },
-  statusBox: { alignItems: "center", paddingVertical: 32 },
-  pulseRing: { width: 96, height: 96, borderRadius: 48, backgroundColor: C.brandGhost, alignItems: "center", justifyContent: "center" },
-  pulseCore: { width: 68, height: 68, borderRadius: 34, backgroundColor: C.white, alignItems: "center", justifyContent: "center", ...shadow("sm") },
-  statusBubble: { width: 104, height: 104, borderRadius: 52, alignItems: "center", justifyContent: "center", marginBottom: 6 },
-  statusTitle: { fontSize: 18, fontWeight: "900", color: C.ink, marginTop: 18 },
-  statusSub: { fontSize: 13, color: C.inkFaint, marginTop: 5 },
-  statusMeta: { width: "100%", backgroundColor: C.cardAlt, borderRadius: 12, padding: 14, marginTop: 18, borderWidth: 1, borderColor: C.line },
-  infoLine: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: C.lineLight },
-  infoLabel: { fontSize: 12, color: C.inkFaint, fontWeight: "600" },
-  infoVal: { fontSize: 12, color: C.ink, fontWeight: "700" },
-  tickWrap: { width: "100%", marginTop: 22, alignItems: "center" },
-  tickText: { fontSize: 12, fontWeight: "700", color: C.brandDark, marginTop: 7 },
-  barTrack: { width: "100%", height: 5, backgroundColor: C.line, borderRadius: 3, overflow: "hidden" },
-  barFill: { height: 5, borderRadius: 3 },
-  dispatchingStatus: { alignItems: "center", marginTop: 10 },
-  dispatchingText: { fontSize: 12, color: C.inkMuted, marginTop: 6 },
-  retryText: { fontSize: 11, color: C.inkMuted, marginTop: 4, textAlign: "center" },
-  priceUpdateOverlay: {
-    flex: 1,
-    backgroundColor: C.overlay,
-    alignItems: "center",
-    justifyContent: "center",
+  emptyIcon: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: COLORS.greenLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  emptyTitle: { color: COLORS.ink, fontSize: 20, fontWeight: '900' },
+  emptyDescription: {
+    color: COLORS.muted,
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginVertical: 8,
+    marginBottom: 16,
+  },
+
+  /* Bottom bar (in flow, so the keyboard never covers it) */
+  bottomBar: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    backgroundColor: COLORS.white,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: -4 },
+    elevation: 8,
+  },
+  bottomBarInner: { width: '100%', maxWidth: 720, alignSelf: 'center' },
+  bottomTotal: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  bottomTotalLabel: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+  bottomTotalMeta: { color: COLORS.faint, fontSize: 11, fontWeight: '600', marginTop: 1 },
+  bottomTotalValue: { color: COLORS.ink, fontSize: 20, fontWeight: '900' },
+
+  /* Buttons */
+  primaryButton: {
+    minHeight: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.green,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  checkoutButton: { minHeight: 54 },
+  primaryButtonText: {
+    color: COLORS.white,
+    fontSize: 15,
+    fontWeight: '800',
+    textAlign: 'center',
+    flexShrink: 1,
+  },
+  buttonDisabled: { backgroundColor: '#94A3B8', opacity: 0.75 },
+  secondaryButton: {
+    minHeight: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginTop: 8,
+    backgroundColor: COLORS.white,
+  },
+  secondaryButtonText: { color: COLORS.ink, fontSize: 14, fontWeight: '700' },
+
+  /* Loading overlay */
+  loadingOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15,23,42,0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 20,
+  },
+  loadingCard: {
+    minWidth: 210,
+    padding: 22,
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORS.white,
+    borderRadius: 16,
+  },
+  loadingTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '700' },
+
+  /* Validation alert */
+  validationModalCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: COLORS.white,
+    borderRadius: 20,
     padding: 24,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 10,
   },
-  priceUpdateCard: {
-    width: "100%",
-    maxWidth: 400,
-    backgroundColor: C.white,
-    borderRadius: 22,
-    padding: 24,
-    alignItems: "center",
-    ...shadow("lg"),
-  },
-  priceUpdateIconWrap: {
+  validationIconWrap: {
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: C.amberGhost,
-    borderWidth: 1,
-    borderColor: C.amberBorder,
-    alignItems: "center",
-    justifyContent: "center",
+    backgroundColor: COLORS.amberLight,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 14,
   },
-  priceUpdateTitle: { fontSize: 18, fontWeight: "900", color: C.ink, textAlign: "center" },
-  priceUpdateMessage: { fontSize: 13, color: C.inkMuted, lineHeight: 20, textAlign: "center", marginTop: 8, marginBottom: 20 },
-  priceUpdateButton: {
-    alignSelf: "stretch",
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    backgroundColor: C.brand,
-    paddingVertical: 14,
-    borderRadius: 14,
+  validationTitle: {
+    color: COLORS.ink,
+    fontSize: 18,
+    fontWeight: '900',
+    textAlign: 'center',
+    marginBottom: 8,
   },
-  priceUpdateButtonText: { color: C.white, fontSize: 14, fontWeight: "800" },
+  validationMessage: {
+    color: COLORS.muted,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  validationBtn: {
+    width: '100%',
+    minHeight: 46,
+    backgroundColor: COLORS.green,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  validationBtnText: { color: COLORS.white, fontSize: 14, fontWeight: '800' },
+
+  /* Payment modal shell */
+  modalBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(15,23,42,0.62)',
+    paddingHorizontal: 14,
+    paddingVertical: 22,
+  },
+  modalKeyboardContainer: {
+    width: '100%',
+    maxWidth: 500,
+    maxHeight: '100%',
+    justifyContent: 'center',
+  },
+  modalCard: {
+    width: '100%',
+    maxHeight: '100%',
+    backgroundColor: COLORS.white,
+    borderRadius: 18,
+    overflow: 'hidden',
+  },
+  paymentModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    minHeight: 76,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: COLORS.greenDark,
+  },
+  modalBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 },
+  frankoLogo: { width: 34, height: 34 },
+  modalBrandTitle: { color: COLORS.white, fontSize: 13, fontWeight: '800' },
+  modalReference: { color: '#FFFFFFB0', fontSize: 10, marginTop: 3 },
+  modalAmountWrap: { alignItems: 'flex-end' },
+  modalAmountLabel: { color: '#FFFFFFB0', fontSize: 10, fontWeight: '700' },
+  modalAmount: { color: COLORS.white, fontSize: 18, fontWeight: '900', marginTop: 2 },
+  modalScroll: { flexGrow: 0, flexShrink: 1 },
+  modalContent: { padding: 16, gap: 13 },
+  modalSection: {
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    borderRadius: 12,
+    padding: 12,
+    gap: 9,
+  },
+  modalStepHeading: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  modalSectionTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  inlineError: { color: COLORS.red, fontSize: 11, fontWeight: '600', lineHeight: 15 },
+  networkRow: { flexDirection: 'row', gap: 8 },
+  networkTile: {
+    flex: 1,
+    minHeight: 84,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: COLORS.white,
+    borderWidth: 1.5,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 4,
+    paddingVertical: 8,
+  },
+  networkLogo: { width: 34, height: 31 },
+  networkName: { color: COLORS.ink, fontSize: 11, fontWeight: '800', textAlign: 'center' },
+  networkCheck: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  accountStatus: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  accountChecking: { backgroundColor: COLORS.amberLight, borderWidth: 1, borderColor: '#FDE68A' },
+  accountValid: { backgroundColor: '#F0FDF4', borderWidth: 1, borderColor: '#86EFAC' },
+  accountInvalid: { backgroundColor: COLORS.redLight, borderWidth: 1, borderColor: '#FECACA' },
+  accountStatusText: { color: COLORS.ink, flex: 1, fontSize: 12, fontWeight: '700', lineHeight: 16 },
+  accountInvalidText: { color: '#991B1B' },
+  retryLink: { color: COLORS.red, fontSize: 12, fontWeight: '800', paddingLeft: 2 },
+  inlineNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    backgroundColor: COLORS.amberLight,
+  },
+  inlineNoticeText: { color: '#92400E', flex: 1, fontSize: 11, lineHeight: 16, fontWeight: '600' },
+  securityNote: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 4,
+  },
+  securityNoteText: { color: COLORS.muted, fontSize: 10, fontWeight: '600' },
+  modalBackLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 7,
+  },
+  modalBackText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+
+  /* OTP */
+  otpIntro: { alignItems: 'center', gap: 8, paddingHorizontal: 2 },
+  otpIntroText: { color: '#374151', fontSize: 13, textAlign: 'center', lineHeight: 18 },
+  otpTargetPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  otpTargetText: { color: COLORS.greenDark, fontSize: 13, fontWeight: '800' },
+  otpNetworkPill: {
+    color: COLORS.green,
+    backgroundColor: '#DCFCE7',
+    borderRadius: 20,
+    overflow: 'hidden',
+    fontSize: 10,
+    fontWeight: '800',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  accountNameCaption: { color: COLORS.green, fontSize: 11, fontWeight: '700' },
+  successBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    backgroundColor: '#F0FDF4',
+  },
+  successBannerText: { color: COLORS.green, fontSize: 12, fontWeight: '700', flex: 1 },
+  otpInput: {
+    minHeight: 60,
+    borderWidth: 1.5,
+    borderColor: COLORS.greenBorder,
+    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    color: COLORS.ink,
+    paddingHorizontal: 14,
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: 8,
+  },
+  otpHelpText: { color: COLORS.muted, fontSize: 11, textAlign: 'center', lineHeight: 15, marginTop: -4 },
+  otpActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: -2,
+  },
+  otpLink: { color: COLORS.green, fontSize: 12, fontWeight: '800', paddingVertical: 5 },
+  otpBackLink: { color: COLORS.muted, textAlign: 'right' },
+  linkDisabled: { color: '#9CA3AF' },
+
+  /* Status (pending / posting / support) */
+  statusScroll: { flexGrow: 0, flexShrink: 1 },
+  statusScrollContent: { padding: 20, flexGrow: 1 },
+  statusContent: { alignItems: 'center', gap: 13, paddingBottom: 4 },
+  statusIcon: {
+    width: 70,
+    height: 70,
+    borderRadius: 35,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusSuccessIcon: { backgroundColor: COLORS.greenLight },
+  statusWarningIcon: { backgroundColor: COLORS.amberLight },
+  statusTitle: { color: COLORS.ink, fontSize: 19, fontWeight: '900', textAlign: 'center' },
+  statusDescription: { color: '#475569', fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  statusSpinner: { marginTop: 5 },
+  pendingIconWrap: {
+    width: 72,
+    height: 72,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 2,
+  },
+  pendingIconOuter: {
+    position: 'absolute',
+    width: 70,
+    height: 70,
+    borderRadius: 35,
+    borderWidth: 2,
+    borderColor: '#BBF7D0',
+  },
+  pendingPhoneIcon: {
+    position: 'absolute',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#DCFCE7',
+  },
+  inlineStrong: { color: COLORS.ink, fontWeight: '800' },
+  referenceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    backgroundColor: COLORS.bg,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  referenceItem: { flex: 1, alignItems: 'center', gap: 2 },
+  referenceDivider: { width: 1, alignSelf: 'stretch', backgroundColor: COLORS.border },
+  referenceLabel: { color: COLORS.muted, fontSize: 10, fontWeight: '700' },
+  referenceValue: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
+  promptInstructions: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    alignSelf: 'stretch',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    padding: 12,
+  },
+  promptInstructionsText: { color: '#166534', flex: 1, fontSize: 12, fontWeight: '600', lineHeight: 17 },
+  waitingNote: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 9 },
+  waitingNoteText: { color: COLORS.muted, fontSize: 11, fontWeight: '600', flex: 1 },
+  supportWarning: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    alignSelf: 'stretch',
+    backgroundColor: COLORS.amberLight,
+    borderRadius: 10,
+    padding: 11,
+  },
+  supportWarningText: { color: '#92400E', flex: 1, fontSize: 11, fontWeight: '600', lineHeight: 16 },
 });
+
+export default CheckoutScreen;

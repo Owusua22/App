@@ -31,7 +31,7 @@ function CampaignFallback({ onShop, compact }) {
       <View style={[styles.fallbackCopy, compact && styles.compactCopy]}>
         <Image source={FRANKO_LOGO} style={[styles.fallbackLogo, compact && styles.compactLogo]} resizeMode="contain" accessibilityLabel="Franko logo" />
         <Text style={[styles.fallbackTitle, compact && styles.compactTitle]}>Phones, laptops{'\n'}& appliances.</Text>
-        <Text style={styles.fallbackCaption} numberOfLines={1}>Shop Franko categories</Text>
+    
         <Pressable style={[styles.cta, compact && styles.compactCta]} onPress={onShop} accessibilityRole="button" accessibilityLabel="Shop Franko categories">
           <Text style={styles.ctaText}>BROWSE</Text><Feather name="arrow-right" size={12} color="#FFFFFF" />
         </Pressable>
@@ -90,8 +90,8 @@ export default function CarouselComponent() {
 }
 
 const styles = StyleSheet.create({
-  outer: { paddingHorizontal: 4, paddingTop: 4, paddingBottom: 10, backgroundColor: '#FFFFFF', alignItems: 'center' },
-  frame: { width: '100%', borderRadius: 13, overflow: 'hidden', backgroundColor: '#FFFFFF' },
+  outer: { paddingHorizontal: 3, paddingTop: 1, paddingBottom: 10, backgroundColor: '#FFFFFF', alignItems: 'center' },
+  frame: { width: '100%', borderRadius: 1, overflow: 'hidden', backgroundColor: '#FFFFFF' },
   slide: { flex: 1, backgroundColor: '#FFFFFF' },
   fallback: { flex: 1, overflow: 'hidden', backgroundColor: '#84e8b9' },
   fallbackImage: { width: '100%', height: '100%' },

@@ -1,6 +1,16 @@
 import { createWebSafeStyles } from '../../theme/webSafeStyles';
 import React, { useEffect, useState, useCallback } from "react";
-import { View, FlatList, ActivityIndicator, StyleSheet, TouchableOpacity, Share, Alert, Platform, RefreshControl } from 'react-native';
+import {
+  View,
+  FlatList,
+  ActivityIndicator,
+  TouchableOpacity,
+  Share,
+  Alert,
+  Platform,
+  RefreshControl,
+  Pressable,
+} from 'react-native';
 import Text from '../../components/AppText';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import CachedImage from '../../components/CachedImage';
@@ -19,13 +29,9 @@ import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import SignupScreen from '../account/SignupScreen';
 
 /* ---------- helpers ---------- */
-
-
 const formatCurrency = (amount) => {
   const n = Number(amount) || 0;
-  return (
-    "GH₵ " + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
-  );
+  return "GH₵ " + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 };
 
 const CartScreen = () => {
@@ -43,41 +49,39 @@ const CartScreen = () => {
   const [refreshing, setRefreshing] = useState(false);
 
   /* ---------- fetch cart ---------- */
-
   const fetchCartFromDB = useCallback(
     async (showLoader = true) => {
+      const readLocalCart = async () => {
+        try {
+          const raw = await AsyncStorage.getItem("cart");
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      };
+
       try {
         const storedCartId = await AsyncStorage.getItem("cartId");
         if (storedCartId) {
           setCartId(storedCartId);
-
           if (showLoader) setIsInitialLoad(true);
 
-          const result = await dispatch(
-            getCartById(storedCartId)
-          ).unwrap();
-
-          if (result && Array.isArray(result)) {
+          const result = await dispatch(getCartById(storedCartId)).unwrap();
+          if (Array.isArray(result)) {
             await AsyncStorage.setItem("cart", JSON.stringify(result));
           }
-
           if (showLoader) setIsInitialLoad(false);
-        } else {
-          setIsInitialLoad(false);
+          return Array.isArray(result) ? result : null;
         }
+
+        setIsInitialLoad(false);
+        return await readLocalCart();
       } catch (err) {
         console.error("Failed to fetch cart:", err);
         setIsInitialLoad(false);
-
-        // fallback: local cart (if any)
-        try {
-          const localCart = await AsyncStorage.getItem("cart");
-          if (localCart) {
-            console.log("Loaded cart from local storage as fallback");
-          }
-        } catch (localError) {
-          console.error("Failed to load local cart:", localError);
-        }
+        const localCart = await readLocalCart();
+        return Array.isArray(localCart) && localCart.length ? localCart : null;
       }
     },
     [dispatch]
@@ -102,19 +106,13 @@ const CartScreen = () => {
   }, [fetchCartFromDB]);
 
   /* ---------- navigation ---------- */
-
   const handleGoBack = () => {
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate("Home");
   };
 
   /* ---------- quantity & delete ---------- */
-
-  const handleQuantityChange = async (
-    itemCartId,
-    productId,
-    newQuantity
-  ) => {
+  const handleQuantityChange = async (itemCartId, productId, newQuantity) => {
     if (newQuantity < 1) {
       await handleDeleteItem(itemCartId, productId);
       return;
@@ -131,19 +129,13 @@ const CartScreen = () => {
         })
       ).unwrap();
 
-      const result = await dispatch(
-        getCartById(itemCartId)
-      ).unwrap();
-
+      const result = await dispatch(getCartById(itemCartId)).unwrap();
       if (result && Array.isArray(result)) {
         await AsyncStorage.setItem("cart", JSON.stringify(result));
       }
     } catch (err) {
       console.error("Failed to update quantity:", err);
-      Alert.alert(
-        "Error",
-        "Failed to update item quantity. Please try again."
-      );
+      Alert.alert("Error", "Failed to update item quantity. Please try again.");
       await fetchCartFromDB(false);
     } finally {
       setUpdating((prev) => ({ ...prev, [productId]: false }));
@@ -166,24 +158,15 @@ const CartScreen = () => {
                 deleteCartItem({ cartId: itemCartId, productId })
               ).unwrap();
 
-              const result = await dispatch(
-                getCartById(itemCartId)
-              ).unwrap();
-
+              const result = await dispatch(getCartById(itemCartId)).unwrap();
               if (result && Array.isArray(result)) {
-                await AsyncStorage.setItem(
-                  "cart",
-                  JSON.stringify(result)
-                );
+                await AsyncStorage.setItem("cart", JSON.stringify(result));
               } else {
                 await AsyncStorage.setItem("cart", JSON.stringify([]));
               }
             } catch (err) {
               console.error("Failed to delete item:", err);
-              Alert.alert(
-                "Error",
-                "Failed to remove item. Please try again."
-              );
+              Alert.alert("Error", "Failed to remove item. Please try again.");
               await fetchCartFromDB(false);
             } finally {
               setDeleting(false);
@@ -195,7 +178,6 @@ const CartScreen = () => {
   };
 
   /* ---------- wishlist ---------- */
-
   const isItemInWishlist = (productId) =>
     wishlistItems.some((item) => item.productID === productId);
 
@@ -222,26 +204,21 @@ const CartScreen = () => {
   };
 
   /* ---------- totals ---------- */
-
-  const calculateSubtotal = () => {
-    if (!cartItems || !Array.isArray(cartItems)) return 0;
-    return cartItems.reduce((total, item) => {
+  const calculateSubtotal = (items = cartItems) => {
+    if (!Array.isArray(items)) return 0;
+    return items.reduce((total, item) => {
       const price = Number(item.price) || 0;
       const qty = Number(item.quantity) || 0;
       return total + price * qty;
     }, 0);
   };
 
-  const getTotalItems = () => {
-    if (!cartItems || !Array.isArray(cartItems)) return 0;
-    return cartItems.reduce(
-      (total, item) => total + (Number(item.quantity) || 0),
-      0
-    );
+  const getTotalItems = (items = cartItems) => {
+    if (!Array.isArray(items)) return 0;
+    return items.reduce((total, item) => total + (Number(item.quantity) || 0), 0);
   };
 
   /* ---------- checkout & signup ---------- */
-
   const handleCheckout = async () => {
     try {
       const userDetails = await AsyncStorage.getItem("customer");
@@ -250,24 +227,23 @@ const CartScreen = () => {
         return;
       }
 
-      await fetchCartFromDB(false);
+      const freshItems = await fetchCartFromDB(false);
+      const checkoutItems = Array.isArray(freshItems) ? freshItems : cartItems;
+      if (!checkoutItems?.length) {
+        Alert.alert("Cart is empty", "Add an item before starting checkout.");
+        return;
+      }
 
       const cartData = {
-        cartItems,
-        subtotal: calculateSubtotal(),
+        cartItems: checkoutItems,
+        subtotal: calculateSubtotal(checkoutItems),
         timestamp: new Date().toISOString(),
       };
-      await AsyncStorage.setItem(
-        "cartDetails",
-        JSON.stringify(cartData)
-      );
+      await AsyncStorage.setItem("cartDetails", JSON.stringify(cartData));
       navigation.navigate("Checkout");
     } catch (err) {
       console.error("Failed to handle checkout:", err);
-      Alert.alert(
-        "Error",
-        "Failed to proceed to checkout. Please try again."
-      );
+      Alert.alert("Error", "Failed to proceed to checkout. Please try again.");
     }
   };
 
@@ -276,17 +252,19 @@ const CartScreen = () => {
     try {
       const userDetails = await AsyncStorage.getItem("customer");
       if (userDetails) {
-        await fetchCartFromDB(false);
+        const freshItems = await fetchCartFromDB(false);
+        const checkoutItems = Array.isArray(freshItems) ? freshItems : cartItems;
+        if (!checkoutItems?.length) {
+          Alert.alert("Cart is empty", "Add an item before starting checkout.");
+          return;
+        }
 
         const cartData = {
-          cartItems,
-          subtotal: calculateSubtotal(),
+          cartItems: checkoutItems,
+          subtotal: calculateSubtotal(checkoutItems),
           timestamp: new Date().toISOString(),
         };
-        await AsyncStorage.setItem(
-          "cartDetails",
-          JSON.stringify(cartData)
-        );
+        await AsyncStorage.setItem("cartDetails", JSON.stringify(cartData));
         navigation.navigate("Checkout");
       }
     } catch (err) {
@@ -295,7 +273,6 @@ const CartScreen = () => {
   };
 
   /* ---------- share cart ---------- */
-
   const handleShare = async () => {
     try {
       const totalItems = getTotalItems();
@@ -311,40 +288,30 @@ const CartScreen = () => {
         })
         .join("\n");
 
-      const shareContent = {
+      await Share.share({
         title: "My Shopping Cart",
         message:
           `Check out my shopping cart from Franko! 🛒\n\n` +
-          `${totalItems} item${
-            totalItems !== 1 ? "s" : ""
-          } - Total: ${formatCurrency(subtotal)}\n\n` +
+          `${totalItems} item${totalItems !== 1 ? "s" : ""} - Total: ${formatCurrency(subtotal)}\n\n` +
           `Items:\n${itemsList}\n\n` +
           `Shop now on the Franko Trading app!`,
-      };
-
-      await Share.share(shareContent);
+      });
     } catch (err) {
       console.error("Error sharing cart:", err);
     }
   };
 
   /* ---------- item rendering ---------- */
-
   const renderCartItem = ({ item }) => {
     const imageUrl = resolveProductImageUri(item.imagePath);
-
     const inWishlist = isItemInWishlist(item.productId);
     const isUpdatingItem = updating[item.productId];
     const itemPrice = Number(item.price) || 0;
     const itemQuantity = Number(item.quantity) || 0;
+    const lineTotal = itemPrice * itemQuantity;
 
     return (
-      <View
-        style={[
-          styles.cartItem,
-          isUpdatingItem && styles.cartItemUpdating,
-        ]}
-      >
+      <View style={[styles.cartItem, isUpdatingItem && styles.cartItemUpdating]}>
         <View style={styles.productImageContainer}>
           {imageUrl ? (
             <CachedImage
@@ -355,39 +322,72 @@ const CartScreen = () => {
             />
           ) : (
             <View style={styles.productImagePlaceholder}>
-              <MaterialIcons name="image" size={30} color="#E5EEE6" />
+              <MaterialIcons name="image" size={26} color="#B8CEC0" />
             </View>
           )}
         </View>
 
         <View style={styles.productInfo}>
-          <Text style={styles.productName} numberOfLines={2}>
-            {item.productName}
-          </Text>
+          <View style={styles.productTopRow}>
+            <Text style={styles.productName} numberOfLines={2}>
+              {item.productName}
+            </Text>
 
-          <Text style={styles.productPrice}>
-            {formatCurrency(itemPrice)}
-          </Text>
+            <View style={styles.inlineActions}>
+              <TouchableOpacity
+                style={[styles.iconBtn, inWishlist && styles.iconBtnWishlistActive]}
+                onPress={() => handleToggleWishlist(item)}
+                disabled={isUpdatingItem || deleting}
+                activeOpacity={0.7}
+                accessibilityLabel="Toggle wishlist"
+              >
+                <MaterialIcons
+                  name={inWishlist ? "favorite" : "favorite-border"}
+                  size={17}
+                  color={inWishlist ? "#EF4444" : "#9CA3AF"}
+                />
+              </TouchableOpacity>
 
-          <View style={styles.quantityRow}>
+              <TouchableOpacity
+                style={styles.iconBtn}
+                onPress={() => handleDeleteItem(item.cartId, item.productId)}
+                disabled={isUpdatingItem || deleting}
+                activeOpacity={0.7}
+                accessibilityLabel="Remove item"
+              >
+                <MaterialIcons name="delete-outline" size={18} color="#9CA3AF" />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.priceAndQtyRow}>
+            <View>
+              <Text style={styles.productPrice}>{formatCurrency(lineTotal)}</Text>
+              {itemQuantity > 1 && (
+                <Text style={styles.unitPriceText}>
+                  {formatCurrency(itemPrice)} each
+                </Text>
+              )}
+            </View>
+
             <View style={styles.quantityControls}>
               <TouchableOpacity
-                style={[styles.quantityButton, styles.quantityButtonLeft]}
+                style={styles.quantityButton}
                 onPress={() =>
-                  handleQuantityChange(
-                    item.cartId,
-                    item.productId,
-                    itemQuantity - 1
-                  )
+                  handleQuantityChange(item.cartId, item.productId, itemQuantity - 1)
                 }
                 disabled={isUpdatingItem || deleting}
                 activeOpacity={0.7}
               >
                 <MaterialIcons
-                  name="remove"
-                  size={16}
+                  name={itemQuantity === 1 ? "delete-outline" : "remove"}
+                  size={15}
                   color={
-                    isUpdatingItem || deleting ? "#D1D5DB" : "#738579"
+                    isUpdatingItem || deleting
+                      ? "#D1D5DB"
+                      : itemQuantity === 1
+                      ? "#EF4444"
+                      : "#163A29"
                   }
                 />
               </TouchableOpacity>
@@ -401,147 +401,91 @@ const CartScreen = () => {
               </View>
 
               <TouchableOpacity
-                style={[styles.quantityButton, styles.quantityButtonRight]}
+                style={styles.quantityButton}
                 onPress={() =>
-                  handleQuantityChange(
-                    item.cartId,
-                    item.productId,
-                    itemQuantity + 1
-                  )
+                  handleQuantityChange(item.cartId, item.productId, itemQuantity + 1)
                 }
                 disabled={isUpdatingItem || deleting}
                 activeOpacity={0.7}
               >
                 <MaterialIcons
                   name="add"
-                  size={16}
-                  color={
-                    isUpdatingItem || deleting ? "#D1D5DB" : "#738579"
-                  }
+                  size={15}
+                  color={isUpdatingItem || deleting ? "#D1D5DB" : "#163A29"}
                 />
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-
-        <View style={styles.itemActions}>
-          <TouchableOpacity
-            style={[
-              styles.actionButton,
-              inWishlist && styles.wishlistButtonActive,
-            ]}
-            onPress={() => handleToggleWishlist(item)}
-            disabled={isUpdatingItem || deleting}
-            activeOpacity={0.7}
-          >
-            <MaterialIcons
-              name={inWishlist ? "favorite" : "favorite-border"}
-              size={18}
-              color={inWishlist ? "#EF4444" : "#9CA3AF"}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.actionButton, styles.deleteActionButton]}
-            onPress={() => handleDeleteItem(item.cartId, item.productId)}
-            disabled={isUpdatingItem || deleting}
-            activeOpacity={0.7}
-          >
-            <MaterialIcons
-              name="delete-outline"
-              size={18}
-              color="#EF4444"
-            />
-          </TouchableOpacity>
         </View>
       </View>
     );
   };
 
   /* ---------- loading states ---------- */
-
-  if (isInitialLoad) {
+  if (isInitialLoad || deleting) {
     return (
       <SafeAreaView edges={[]} style={styles.safeArea}>
         <View style={styles.loaderContainer}>
           <ActivityIndicator size="large" color="#086942" />
-          <Text style={styles.loadingText}>Loading your cart...</Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  if (deleting) {
-    return (
-      <SafeAreaView edges={[]} style={styles.safeArea}>
-        <View style={styles.loaderContainer}>
-          <ActivityIndicator size="large" color="#086942" />
-          <Text style={styles.loadingText}>Updating cart...</Text>
+          <Text style={styles.loadingText}>
+            {deleting ? "Updating cart..." : "Loading your cart..."}
+          </Text>
         </View>
       </SafeAreaView>
     );
   }
 
   /* ---------- render ---------- */
-
   const subtotal = calculateSubtotal();
   const totalItems = getTotalItems();
+  const pendingSyncCount = (cartItems || []).filter((item) => item?._pendingSync).length;
 
   return (
     <SafeAreaView edges={[]} style={styles.safeArea}>
-      {/* Header */}
-      <View style={styles.Cartheader}>
+      {/* Minimal Header */}
+      <View style={styles.header}>
         <TouchableOpacity
           style={styles.headerButton}
           onPress={handleGoBack}
           activeOpacity={0.7}
+          accessibilityLabel="Go back"
         >
-          <MaterialIcons name="arrow-back-ios" size={20} color="#374151" />
+          <MaterialIcons name="arrow-back-ios" size={18} color="#163A29" />
         </TouchableOpacity>
 
         <View style={styles.headerCenter}>
-          <View style={styles.cartIconContainer}>
-            <MaterialIcons name="shopping-cart" size={22} color="#086942" />
-            {totalItems > 0 && (
-              <View style={styles.cartBadge}>
-                <Text style={styles.cartBadgeText}>{totalItems}</Text>
-              </View>
-            )}
-          </View>
-          <Text style={styles.headerTitle}>Shopping Cart</Text>
+          <Text style={styles.headerTitle}>Cart</Text>
+          {totalItems > 0 && (
+            <View style={styles.countPill}>
+              <Text style={styles.countPillText}>{totalItems}</Text>
+            </View>
+          )}
         </View>
 
-        <View style={styles.headerRight}>
-          <TouchableOpacity
-            style={styles.headerButton}
-            onPress={handleShare}
-            activeOpacity={0.7}
-            disabled={!cartItems || cartItems.length === 0}
-          >
-            <MaterialIcons
-              name="ios-share"
-              size={20}
-              color={
-                !cartItems || cartItems.length === 0
-                  ? "#D1D5DB"
-                  : "#738579"
-              }
-            />
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity
+          style={styles.headerButton}
+          onPress={handleShare}
+          activeOpacity={0.7}
+          disabled={!cartItems || cartItems.length === 0}
+          accessibilityLabel="Share cart"
+        >
+          <MaterialIcons
+            name="ios-share"
+            size={19}
+            color={!cartItems || cartItems.length === 0 ? "#D1D5DB" : "#163A29"}
+          />
+        </TouchableOpacity>
       </View>
 
       <View style={styles.container}>
-
-
         {cartItems && cartItems.length > 0 ? (
           <View style={styles.contentWrapper}>
-            <View style={styles.summaryHeader}>
-              <Text style={styles.summaryHeaderText}>
-                {totalItems} {totalItems === 1 ? "Item" : "Items"} in
-                your cart
-              </Text>
-            </View>
+            {error || pendingSyncCount > 0 ? (
+              <View >
+               
+               
+              </View>
+            ) : null}
 
             <FlatList
               data={cartItems}
@@ -562,111 +506,79 @@ const CartScreen = () => {
               }
             />
 
-            {/* Bottom summary + checkout */}
+            {/* Minimal Bottom Checkout Bar */}
             <View style={styles.bottomContainer}>
-              <View style={styles.orderSummary}>
-                <View style={styles.summaryDivider} />
-
-                <View style={[styles.summaryRow, styles.totalRow]}>
-                  <Text style={styles.totalLabel}>Total</Text>
-                  <Text style={styles.totalValue}>
-                    {formatCurrency(subtotal)}
+              <View style={styles.bottomInner}>
+                <View style={styles.totalRow}>
+                  <Text style={styles.totalLabel}>
+                    Total ({totalItems} {totalItems === 1 ? "item" : "items"})
                   </Text>
+                  <Text style={styles.totalValue}>{formatCurrency(subtotal)}</Text>
                 </View>
-              </View>
 
-              <TouchableOpacity
-                style={styles.checkoutButton}
-                onPress={handleCheckout}
-                activeOpacity={0.9}
-                disabled={loading}
-              >
-                <View style={styles.checkoutButtonContent}>
-                  <View style={styles.checkoutButtonLeft}>
-                    <MaterialIcons
-                      name="shopping-bag"
-                      size={16}
-                      color="#FFFFFF"
-                    />
-                    <Text style={styles.checkoutButtonText}>
-                      Proceed to Checkout
-                    </Text>
-                  </View>
-                  <MaterialIcons
-                    name="arrow-forward"
-                    size={18}
-                    color="#FFFFFF"
-                  />
-                </View>
-              </TouchableOpacity>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.checkoutButton,
+                    pressed && styles.checkoutButtonPressed,
+                    loading && styles.checkoutButtonDisabled,
+                  ]}
+                  onPress={handleCheckout}
+                  disabled={loading}
+                >
+                  <Text style={styles.checkoutButtonText}>Proceed to Checkout</Text>
+                  <MaterialIcons name="arrow-forward" size={18} color="#FFFFFF" />
+                </Pressable>
+              </View>
             </View>
           </View>
         ) : (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconContainer}>
-              <MaterialIcons
-                name="shopping-cart"
-                size={64}
-                color="#E5EEE6"
-              />
+              <MaterialIcons name="shopping-bag" size={44} color="#086942" />
             </View>
             <Text style={styles.emptyCartText}>Your cart is empty</Text>
             <Text style={styles.emptyCartSubtext}>
-              Discover amazing products and add them to your cart
+              Items you add to your cart will appear here.
             </Text>
-            <TouchableOpacity
-              style={styles.shopNowButton}
+            <Pressable
+              style={({ pressed }) => [
+                styles.shopNowButton,
+                pressed && { opacity: 0.88 },
+              ]}
               onPress={handleGoBack}
-              activeOpacity={0.8}
             >
               <Text style={styles.shopNowButtonText}>Start Shopping</Text>
-            </TouchableOpacity>
+            </Pressable>
           </View>
         )}
       </View>
 
       {/* Signup Modal */}
-      <SignupScreen
-        visible={showSignupModal}
-        onClose={handleSignupModalClose}
-      />
+      <SignupScreen visible={showSignupModal} onClose={handleSignupModalClose} />
     </SafeAreaView>
   );
 };
 
 /* ---------- styles ---------- */
-
 const styles = createWebSafeStyles({
   safeArea: {
     flex: 1,
     backgroundColor: "#FFFFFF",
-    paddingBottom: 10,
   },
-  Cartheader: {
+  header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     backgroundColor: "#FFFFFF",
     borderBottomWidth: 1,
     borderBottomColor: "#EFF4EF",
-    ...Platform.select({
-      ios: {
-        shadowColor: "#000",
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 8,
-      },
-      android: {
-        elevation: 2,
-      },
-    }),
   },
   headerButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "#F7FAF8",
@@ -674,29 +586,7 @@ const styles = createWebSafeStyles({
   headerCenter: {
     flexDirection: "row",
     alignItems: "center",
-    flex: 1,
-    justifyContent: "center",
-  },
-  cartIconContainer: {
-    position: "relative",
-    marginRight: 8,
-  },
-  cartBadge: {
-    position: "absolute",
-    top: -6,
-    right: -6,
-    backgroundColor: "#B21F36",
-    borderRadius: 10,
-    minWidth: 18,
-    height: 18,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 4,
-  },
-  cartBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 10,
-    fontWeight: "700",
+    gap: 8,
   },
   headerTitle: {
     fontSize: 18,
@@ -704,28 +594,23 @@ const styles = createWebSafeStyles({
     color: "#163A29",
     letterSpacing: -0.3,
   },
-  headerRight: {
-    width: 40,
-    alignItems: "flex-end",
+  countPill: {
+    backgroundColor: "#E6FAEF",
+    borderWidth: 1,
+    borderColor: "#CBE8D3",
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  countPillText: {
+    color: "#086942",
+    fontSize: 12,
+    fontWeight: "700",
   },
 
   container: {
     flex: 1,
     backgroundColor: "#F7FAF8",
-  },
-
-
-  summaryHeader: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: "#EFF4EF",
-  },
-  summaryHeaderText: {
-    fontSize: 14,
-    color: "#738579",
-    fontWeight: "500",
   },
   contentWrapper: {
     flex: 1,
@@ -734,137 +619,143 @@ const styles = createWebSafeStyles({
     flex: 1,
   },
   listContent: {
-    paddingVertical: 8,
-    paddingBottom: 130,
+    paddingTop: 10,
+    paddingBottom: 140,
+    width: "100%",
+    maxWidth: 720,
+    alignSelf: "center",
+  },
+
+  syncNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginHorizontal: 14,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FDE68A",
+    backgroundColor: "#FFFBEB",
+    maxWidth: 720,
+    alignSelf: "center",
+  },
+  syncNoticeText: {
+    flex: 1,
+    color: "#92400E",
+    fontSize: 12,
+    fontWeight: "600",
   },
 
   cartItem: {
     flexDirection: "row",
     backgroundColor: "#FFFFFF",
     marginHorizontal: 14,
-    marginVertical: 6,
-    borderRadius: 12,
+    marginVertical: 5,
+    borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: "#DCE8DF",
-    ...Platform.select({
-      ios: {
-        shadowColor: "#000",
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.06,
-        shadowRadius: 10,
-      },
-      android: {
-        elevation: 1,
-      },
-    }),
-
-    borderColor: '#D5E6DB',
-    shadowColor: '#173D29',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.07,
-    shadowRadius: 6,
-    elevation: 2,
+    borderColor: "#E5EEE6",
   },
   cartItemUpdating: {
     opacity: 0.6,
   },
   productImageContainer: {
-    marginRight: 14,
+    marginRight: 12,
+    justifyContent: "center",
   },
   productImage: {
-    width: 78,
-    height: 78,
-    borderRadius: 8,
-    backgroundColor: "#F4FAF6",
-
-    backgroundColor: '#F2F9F4',
+    width: 76,
+    height: 76,
+    borderRadius: 10,
+    backgroundColor: "#F2F9F4",
   },
   productImagePlaceholder: {
-    width: 78,
-    height: 78,
-    borderRadius: 8,
-    backgroundColor: "#F4FAF6",
+    width: 76,
+    height: 76,
+    borderRadius: 10,
+    backgroundColor: "#F2F9F4",
     justifyContent: "center",
     alignItems: "center",
   },
   productInfo: {
     flex: 1,
+    justifyContent: "space-between",
+  },
+  productTopRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 8,
   },
   productName: {
+    flex: 1,
     fontSize: 14,
     color: "#163A29",
     fontWeight: "600",
-    lineHeight: 20,
-    marginBottom: 4,
+    lineHeight: 19,
   },
-  productPrice: {
-    fontSize: 13,
-    color: "#086942",
-    fontWeight: "700",
-    marginBottom: 10,
-  },
-  quantityRow: {
+  inlineActions: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 4,
   },
+  iconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F7FAF8",
+  },
+  iconBtnWishlistActive: {
+    backgroundColor: "#FEF2F2",
+  },
+
+  priceAndQtyRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "space-between",
+    marginTop: 10,
+  },
+  productPrice: {
+    fontSize: 15,
+    color: "#086942",
+    fontWeight: "800",
+  },
+  unitPriceText: {
+    fontSize: 11,
+    color: "#738579",
+    marginTop: 1,
+  },
+
   quantityControls: {
     flexDirection: "row",
     alignItems: "center",
     borderWidth: 1,
     borderColor: "#E5EEE6",
-    borderRadius: 12,
-    backgroundColor: "#FFFFFF",
+    borderRadius: 999,
+    backgroundColor: "#F7FAF8",
+    padding: 2,
   },
   quantityButton: {
-    width: 34,
-    height: 34,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#F7FAF8",
-  },
-  quantityButtonLeft: {
-    borderTopLeftRadius: 10,
-    borderBottomLeftRadius: 10,
-  },
-  quantityButtonRight: {
-    borderTopRightRadius: 10,
-    borderBottomRightRadius: 10,
+    backgroundColor: "#FFFFFF",
   },
   quantityDisplay: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    minWidth: 44,
+    minWidth: 32,
     justifyContent: "center",
     alignItems: "center",
   },
   quantityText: {
-    fontSize: 15,
+    fontSize: 14,
     color: "#163A29",
-    fontWeight: "600",
-  },
-
-  itemActions: {
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginLeft: 10,
-    paddingLeft: 10,
-    borderLeftWidth: 1,
-    borderLeftColor: "#EFF4EF",
-  },
-  actionButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: "#F7FAF8",
-  },
-  wishlistButtonActive: {
-    backgroundColor: "#FEF2F2",
-  },
-  deleteActionButton: {
-    backgroundColor: "#FEF2F2",
+    fontWeight: "700",
   },
 
   bottomContainer: {
@@ -873,122 +764,108 @@ const styles = createWebSafeStyles({
     left: 0,
     right: 0,
     backgroundColor: "#FFFFFF",
-    paddingTop: 10,
-    paddingHorizontal: 18,
     borderTopWidth: 1,
     borderTopColor: "#EFF4EF",
+    paddingTop: 12,
+    paddingBottom: Platform.OS === "ios" ? 18 : 14,
+    paddingHorizontal: 16,
     ...Platform.select({
       ios: {
-        shadowColor: "#000",
+        shadowColor: "#0F172A",
         shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.1,
-        shadowRadius: 16,
+        shadowOpacity: 0.06,
+        shadowRadius: 12,
       },
       android: {
-        elevation: 5,
+        elevation: 6,
       },
     }),
   },
-  orderSummary: {
-    marginBottom: 10,
-
-    borderColor: '#D5E6DB',
+  bottomInner: {
+    width: "100%",
+    maxWidth: 720,
+    alignSelf: "center",
   },
-  summaryRow: {
+  totalRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-  },
-  summaryDivider: {
-    height: 1,
-    backgroundColor: "#E5EEE6",
-    marginBottom: 6,
-  },
-  totalRow: {
-    paddingTop: 2,
+    marginBottom: 10,
   },
   totalLabel: {
-    fontSize: 16,
-    color: "#163A29",
-    fontWeight: "700",
+    fontSize: 14,
+    color: "#738579",
+    fontWeight: "600",
   },
   totalValue: {
-    fontSize: 17,
+    fontSize: 19,
     color: "#163A29",
     fontWeight: "800",
   },
   checkoutButton: {
     backgroundColor: "#086942",
-    borderRadius: 8,
-    paddingVertical: 13,
-    paddingHorizontal: 22,
-  },
-  checkoutButtonContent: {
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
+    gap: 8,
   },
-  checkoutButtonLeft: {
-    flexDirection: "row",
-    alignItems: "center",
+  checkoutButtonPressed: {
+    opacity: 0.9,
+    transform: [{ scale: 0.99 }],
+  },
+  checkoutButtonDisabled: {
+    opacity: 0.6,
   },
   checkoutButtonText: {
     color: "#FFFFFF",
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "700",
-    marginLeft: 8,
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
   },
 
   emptyContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    paddingHorizontal: 40,
+    paddingHorizontal: 36,
   },
   emptyIconContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: "#F7FAF8",
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    backgroundColor: "#E6FAEF",
+    borderWidth: 1,
+    borderColor: "#CBE8D3",
     justifyContent: "center",
     alignItems: "center",
-    marginBottom: 24,
+    marginBottom: 20,
   },
   emptyCartText: {
-    fontSize: 22,
-    color: "#374151",
+    fontSize: 20,
+    color: "#163A29",
     fontWeight: "700",
-    marginBottom: 8,
+    marginBottom: 6,
     textAlign: "center",
   },
   emptyCartSubtext: {
-    fontSize: 15,
-    color: "#9CA3AF",
+    fontSize: 14,
+    color: "#738579",
     textAlign: "center",
-    lineHeight: 22,
-    marginBottom: 28,
+    lineHeight: 20,
+    marginBottom: 24,
   },
   shopNowButton: {
     backgroundColor: "#086942",
     borderRadius: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 32,
-    ...Platform.select({
-      ios: {
-        shadowColor: "#086942",
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8,
-      },
-      android: {
-        elevation: 4,
-      },
-    }),
+    paddingVertical: 13,
+    paddingHorizontal: 28,
   },
   shopNowButtonText: {
     color: "#FFFFFF",
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "700",
   },
 
@@ -999,8 +876,8 @@ const styles = createWebSafeStyles({
     backgroundColor: "#FFFFFF",
   },
   loadingText: {
-    marginTop: 16,
-    fontSize: 15,
+    marginTop: 14,
+    fontSize: 14,
     color: "#738579",
     fontWeight: "500",
   },

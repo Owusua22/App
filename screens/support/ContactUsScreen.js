@@ -332,8 +332,8 @@ const ContactUsScreen = () => {
             <MaterialIcons name="email" size={24} color="red" />
             <Text style={styles.contactTitle}>Write To Us</Text>
             <Text>Fill out our form and we will contact you within 24 hours.</Text>
-            <TouchableOpacity onPress={() => Linking.openURL("mailto:online@frankotrading.com")}>
-              <Text style={styles.link}>online@frankotrading.com</Text>
+            <TouchableOpacity onPress={() => Linking.openURL("mailto:it@frankotrading.com")}>
+              <Text style={styles.link}>it@frankotrading.com</Text>
             </TouchableOpacity>
           </View>
 

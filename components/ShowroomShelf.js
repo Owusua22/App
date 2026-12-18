@@ -71,7 +71,7 @@ function ShowroomShelf({ showRoomCode, title, subtitle, badge, isDeal = false })
     const id = product.productID;
     if (addingToCart[id]) return;
     setAddingToCart((prev) => ({ ...prev, [id]: true }));
-    dispatch(addToCart({ cartId, productId: id, price: product.price, quantity: 1 }))
+    dispatch(addToCart({ cartId, productId: id, price: product.price, quantity: 1, product }))
       .unwrap()
       .then(() => Alert.alert('Added to cart', `${product.productName} is in your cart.`))
       .catch((error) => Alert.alert('Could not add to cart', String(error?.message || error || 'Please try again.')))

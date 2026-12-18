@@ -15,6 +15,67 @@ const fresh = (endpoint, extra = {}) => ({ params: { endpoint, ...extra, _fresh:
 
 const activeOnly = (arr = []) => arr.filter((p) => String(p.status) === "1");
 
+const getProductRecordId = (product) =>
+  product?.productID ??
+  product?.ProductID ??
+  product?.ProductId ??
+  product?.Productid ??
+  product?.Product_ID ??
+  product?.productId ??
+  null;
+
+const extractProductRecord = (value, requestedId) => {
+  let current = value;
+  for (let depth = 0; depth < 6 && current; depth += 1) {
+    if (Array.isArray(current)) {
+      const requested = current.find(
+        (item) => String(getProductRecordId(item) ?? "") === String(requestedId)
+      );
+      current = requested || current[0] || null;
+      continue;
+    }
+    if (typeof current !== "object") return null;
+
+    const productId = getProductRecordId(current);
+    const hasProductFields =
+      current.productName !== undefined ||
+      current.ProductName !== undefined ||
+      current.name !== undefined ||
+      current.Name !== undefined ||
+      current.price !== undefined ||
+      current.Price !== undefined;
+    if (productId != null || hasProductFields) {
+      return {
+        ...current,
+        productID: productId ?? requestedId,
+        productName:
+          current.productName ?? current.ProductName ?? current.name ?? current.Name,
+        price:
+          current.price ?? current.Price ?? current.productPrice ?? current.ProductPrice,
+        oldPrice: current.oldPrice ?? current.OldPrice ?? current.PreviousPrice,
+        productImage:
+          current.productImage ?? current.ProductImage ?? current.imagePath ?? current.ImagePath,
+        brandName: current.brandName ?? current.BrandName,
+        categoryName: current.categoryName ?? current.CategoryName,
+      };
+    }
+
+    current =
+      current.product ??
+      current.Product ??
+      current.item ??
+      current.Item ??
+      current.data ??
+      current.Data ??
+      current.result ??
+      current.Result ??
+      current.items ??
+      current.Items ??
+      current.payload;
+  }
+  return null;
+};
+
 /* ===========================
    ASYNC THUNKS (via AWS proxy)
 =========================== */
@@ -237,6 +298,10 @@ const productSlice = createSlice({
   showroomLoading: {},      // { KUMASI: true, ACCRA: false }
   showroomError: {},  
     currentProduct: null,
+    currentProductId: null,
+    currentProductLoading: false,
+    currentProductError: null,
+    currentProductRequestId: null,
     loading: false,
     error: null,
   },
@@ -246,6 +311,10 @@ const productSlice = createSlice({
       state.filteredProducts = [];
       state.productsByShowroom = {};
       state.currentProduct = null;
+      state.currentProductId = null;
+      state.currentProductLoading = false;
+      state.currentProductError = null;
+      state.currentProductRequestId = null;
       state.error = null;
 
     },
@@ -259,6 +328,10 @@ const productSlice = createSlice({
       state.filteredProducts = [];
       state.productsByShowroom = {};
       state.currentProduct = null;
+      state.currentProductId = null;
+      state.currentProductLoading = false;
+      state.currentProductError = null;
+      state.currentProductRequestId = null;
       state.error = null;
     },
     
@@ -314,15 +387,33 @@ const productSlice = createSlice({
         state.loading = false;
         state.error = action.error.message;
       })
-      .addCase(fetchProductById.pending, (state) => {
+      .addCase(fetchProductById.pending, (state, action) => {
         state.loading = true;
+        state.currentProduct = null;
+        state.currentProductId = String(action.meta.arg);
+        state.currentProductLoading = true;
+        state.currentProductError = null;
+        state.currentProductRequestId = action.meta.requestId;
       })
       .addCase(fetchProductById.fulfilled, (state, action) => {
         state.loading = false;
-        state.currentProduct = action.payload;
+        if (state.currentProductRequestId !== action.meta.requestId) return;
+        state.currentProduct = extractProductRecord(action.payload, action.meta.arg);
+        state.currentProductId = String(action.meta.arg);
+        state.currentProductLoading = false;
+        state.currentProductError = state.currentProduct
+          ? null
+          : "Product details were not found in the database.";
+        state.currentProductRequestId = null;
       })
       .addCase(fetchProductById.rejected, (state, action) => {
         state.loading = false;
+        if (state.currentProductRequestId !== action.meta.requestId) return;
+        state.currentProduct = null;
+        state.currentProductId = String(action.meta.arg);
+        state.currentProductLoading = false;
+        state.currentProductError = action.payload || action.error.message;
+        state.currentProductRequestId = null;
         state.error = action.error.message;
       })
       .addCase(fetchProductsByCategory.pending, (state) => {

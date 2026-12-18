@@ -61,18 +61,41 @@ const executeWithRetry = async (requestFn, maxAttempts = MAX_RETRY_ATTEMPTS) => 
   throw lastError;
 };
 
-/* ─── Error normaliser (mirrors web slice's toErrorPayload) ── */
+/* ─── Error normaliser (mirrors web slice's toErrorPayload) ──
+ * Preserves Lambda OTP fields (retryAfterSeconds, attemptsRemaining,
+ * expired, otpToken, resendCooldownSeconds) so the UI can drive resend
+ * timers and attempt counts exactly like web.
+ */
 const toErrorPayload = (error, fallback) => {
+  const data = error.response?.data;
+  const body = data && typeof data === "object" && !Array.isArray(data)
+    ? data.response && typeof data.response === "object"
+      ? { ...data, ...data.response }
+      : data
+    : null;
   const server =
-    error.response?.data?.message ??
-    error.response?.data?.responseMessage ??
-    (typeof error.response?.data === "string" ? error.response.data : null);
+    body?.message ??
+    body?.responseMessage ??
+    (typeof data === "string" ? data : null);
 
-  return {
+  const payload = {
     message: server || error.message || fallback,
     status: error.response?.status ?? error.status ?? null,
     isAuthError: error.isAuthError ?? error.response?.status === 401,
+    retryAfterSeconds: Number(body?.retryAfterSeconds) || 0,
+    attemptsRemaining: body?.attemptsRemaining,
+    expired: Boolean(body?.expired),
+    verified: Boolean(body?.verified),
+    otpToken: body?.otpToken,
+    resendCooldownSeconds: body?.resendCooldownSeconds,
+    raw: data ?? null,
   };
+  if (body) {
+    if (body.responseCode !== undefined) payload.responseCode = body.responseCode;
+    if (body.responseMessage !== undefined)
+      payload.responseMessage = body.responseMessage;
+  }
+  return payload;
 };
 
 /* ═══════════════════════════════════════════════════════
@@ -81,6 +104,11 @@ const toErrorPayload = (error, fallback) => {
  *  The UI inspects responseCode to interpret the result.
  * ═══════════════════════════════════════════════════════ */
 
+// PaymentPrompt endpoints are routed to Franko's payment service via
+// `target=payment`, which selects PAYMENT_API_BASE_URL in the Lambda. The app
+// interceptor also adds `client=app`, but the Lambda only consults `client`
+// when no explicit target is set. OTP endpoints below are Lambda-owned and
+// intentionally omit `target`.
 // 1️⃣ Validate Account
 export const validateAccount = createAsyncThunk(
   "payment/validateAccount",
@@ -158,7 +186,49 @@ export const checkTransactionStatus = createAsyncThunk(
   }
 );
 
-// 4️⃣ Debit by Customer Network Provider ID
+// 4️⃣ Send MoMo SMS OTP through the Lambda-owned endpoint. Do not add
+// `target=payment`: the Lambda handles this endpoint itself before proxying.
+// The Identifier security header is supplied by axiosInstance defaults.
+export const sendMoMoOtp = createAsyncThunk(
+  "payment/sendMoMoOtp",
+  async ({ msisdn }, { rejectWithValue }) => {
+    try {
+      const response = await api.post(
+        "/",
+        { msisdn },
+        { params: { endpoint: "/Payment/Send-MoMo-OTP" } }
+      );
+      return response.data;
+    } catch (error) {
+      return rejectWithValue(
+        toErrorPayload(error, "Could not send OTP right now. Please try again.")
+      );
+    }
+  }
+);
+
+// 5️⃣ Verify MoMo OTP through the stateless-token Lambda endpoint. Sending
+// both the latest token and the recent token list supports a delayed SMS from
+// before a resend (the Lambda checks up to five candidates).
+export const verifyMoMoOtp = createAsyncThunk(
+  "payment/verifyMoMoOtp",
+  async ({ msisdn, code, otpToken, otpTokens }, { rejectWithValue }) => {
+    try {
+      const response = await api.post(
+        "/",
+        { msisdn, code, otpToken, otpTokens },
+        { params: { endpoint: "/Payment/Verify-MoMo-OTP" } }
+      );
+      return response.data;
+    } catch (error) {
+      return rejectWithValue(
+        toErrorPayload(error, "Invalid or expired verification code.")
+      );
+    }
+  }
+);
+
+// 6️⃣ Debit by Customer Network Provider ID
 export const debitByCustomerNetworkProviderId = createAsyncThunk(
   "payment/debitByCustomerNetworkProviderId",
   async (
@@ -193,7 +263,7 @@ export const debitByCustomerNetworkProviderId = createAsyncThunk(
   }
 );
 
-// 5️⃣ Get Account Hold Name
+// 7️⃣ Get Account Hold Name
 export const getAccountHoldName = createAsyncThunk(
   "payment/getAccountHoldName",
   async ({ msisdn, network }, { rejectWithValue }) => {
@@ -218,7 +288,7 @@ export const getAccountHoldName = createAsyncThunk(
   }
 );
 
-// 6️⃣ Get PSP Transactions By Company
+// 8️⃣ Get PSP Transactions By Company
 export const getPSPTransactionsByCompany = createAsyncThunk(
   "payment/getPSPTransactionsByCompany",
   async ({ from, to }, { rejectWithValue }) => {
@@ -243,7 +313,7 @@ export const getPSPTransactionsByCompany = createAsyncThunk(
   }
 );
 
-// 7️⃣ Dispatch to All Networks
+// 9️⃣ Dispatch to All Networks
 export const dispatchToAllNetworks = createAsyncThunk(
   "payment/dispatchToAllNetworks",
   async ({ paymentData, networks }, { dispatch, rejectWithValue }) => {
@@ -313,6 +383,8 @@ const initialState = {
   accountHoldName: null,
   pspTransactionsReport: null,
   networkDispatchData: null,
+  momoOtpSendData: null,
+  momoOtpVerifyData: null,
 
   // Granular loading (checkout screen reads these)
   loading: {
@@ -321,7 +393,10 @@ const initialState = {
     payment: false,
     statusCheck: false,
     networkDispatch: false,
+    otpSend: false,
+    otpVerify: false,
   },
+  otpError: null,
 
   // Flat booleans (web slice compat)
   validating: false,
@@ -359,6 +434,13 @@ const paymentSlice = createSlice({
     resetPSPTransactionsReport: (state) => {
       state.pspTransactionsReport = null;
       state.error = null;
+    },
+
+    resetOtpState: (state) => {
+      state.momoOtpSendData = null;
+      state.momoOtpVerifyData = null;
+      state.otpError = null;
+      state.loading = { ...state.loading, otpSend: false, otpVerify: false };
     },
 
     resetValidateAccountData: (state) => {
@@ -507,6 +589,37 @@ const paymentSlice = createSlice({
         }
       });
 
+    /* ── Lambda MoMo OTP send / verify ───────────────── */
+    builder
+      .addCase(sendMoMoOtp.pending, (state) => {
+        state.loading = { ...state.loading, otpSend: true };
+        state.otpError = null;
+        state.momoOtpSendData = null;
+      })
+      .addCase(sendMoMoOtp.fulfilled, (state, action) => {
+        state.loading = { ...state.loading, otpSend: false };
+        state.momoOtpSendData = action.payload;
+        state.otpError = null;
+      })
+      .addCase(sendMoMoOtp.rejected, (state, action) => {
+        state.loading = { ...state.loading, otpSend: false };
+        state.otpError = action.payload ?? action.error?.message;
+      })
+      .addCase(verifyMoMoOtp.pending, (state) => {
+        state.loading = { ...state.loading, otpVerify: true };
+        state.otpError = null;
+        state.momoOtpVerifyData = null;
+      })
+      .addCase(verifyMoMoOtp.fulfilled, (state, action) => {
+        state.loading = { ...state.loading, otpVerify: false };
+        state.momoOtpVerifyData = action.payload;
+        state.otpError = null;
+      })
+      .addCase(verifyMoMoOtp.rejected, (state, action) => {
+        state.loading = { ...state.loading, otpVerify: false };
+        state.otpError = action.payload ?? action.error?.message;
+      });
+
     /* ── debitByCustomerNetworkProviderId ────────────── */
     builder
       .addCase(debitByCustomerNetworkProviderId.pending, (state) => {
@@ -572,6 +685,7 @@ function generateRefNo() {
 /* ─── Action exports ──────────────────────────────────── */
 export const {
   resetPaymentState,
+  resetOtpState,
   resetPSPTransactionsReport,
   resetValidateAccountData,
   resetTransactionStatus,

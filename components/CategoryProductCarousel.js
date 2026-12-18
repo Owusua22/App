@@ -85,6 +85,7 @@ const CategoryProductCarousel = ({
       productId: product.productID,
       price: product.price,
       quantity: 1,
+      product,
     }))
       .unwrap()
       .then(() => {

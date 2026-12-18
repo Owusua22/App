@@ -1,5 +1,5 @@
 import { createWebSafeStyles } from '../theme/webSafeStyles';
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { View, Modal, ScrollView, TouchableOpacity, StyleSheet, Dimensions, ActivityIndicator, Alert, Platform } from 'react-native';
 import Text from './AppText';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -11,6 +11,7 @@ import { generateOrderInvoiceBase64 } from "../utils/Invoicepdf";
 import { collectApiRecords, resolveDeliveryDetails } from "../utils/orderDeliveryDetails";
 
 import {
+  cancelOrder,
   fetchSalesOrderById,
   fetchOrderDeliveryAddress,
   selectOrderSlice,
@@ -18,6 +19,22 @@ import {
 
 const { width } = Dimensions.get("window");
 const backendBaseURL = "https://testing.frankotrading.com";
+
+function normalizeOrderStatus(order, fallback = "Order details") {
+  const cycle = order?.orderCycle ?? order?.OrderCycle;
+  const status =
+    (typeof cycle === "string" && cycle) ||
+    cycle?.status ||
+    cycle?.name ||
+    cycle?.cycleName ||
+    cycle?.CycleName ||
+    order?.status ||
+    order?.Status ||
+    order?.orderStatus ||
+    order?.OrderStatus;
+
+  return status ? String(status).trim() : fallback;
+}
 
 async function saveInvoicePdfToDevice(filename, pdfBase64) {
   if (Platform.OS === "android") {
@@ -33,7 +50,6 @@ async function saveInvoicePdfToDevice(filename, pdfBase64) {
       return { cancelled: true };
     }
 
-    // Storage Access Framework adds the PDF extension from the MIME type.
     const baseName = filename.replace(/\.pdf$/i, "");
     const fileUri = await storage.createFileAsync(
       permission.directoryUri,
@@ -51,8 +67,6 @@ async function saveInvoicePdfToDevice(filename, pdfBase64) {
     };
   }
 
-  // iOS has no public Downloads directory. Save into Documents so the PDF can
-  // be exposed through the Files app when expo-file-system file sharing is enabled.
   const documentsDirectory = FileSystem.documentDirectory;
   if (!documentsDirectory) {
     throw new Error("The device did not provide a writable Documents folder.");
@@ -78,7 +92,7 @@ async function saveInvoicePdfToDevice(filename, pdfBase64) {
   };
 }
 
-const OrderModal = ({ orderCode, isModalVisible, onClose }) => {
+const OrderModal = ({ orderCode, orderStatus: initialStatus, isModalVisible, onClose }) => {
   const dispatch = useDispatch();
   const orderState = useSelector(selectOrderSlice);
   const {
@@ -94,6 +108,7 @@ const OrderModal = ({ orderCode, isModalVisible, onClose }) => {
   const [imagePreview, setImagePreview] = useState({ visible: false, url: null });
   const [localLoading, setLocalLoading] = useState(false);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [fetchError, setFetchError] = useState(null);
 
   useEffect(() => {
@@ -173,14 +188,11 @@ const OrderModal = ({ orderCode, isModalVisible, onClose }) => {
   const deliveryDetails = resolveDeliveryDetails(orderItems, deliveryAddress);
   const displayOrderDate =
     orderData?.orderDate || orderData?.createdAt || orderData?.date;
-  const orderStatus = String(
-    orderData?.orderCycle?.status ||
-      orderData?.orderCycle?.name ||
-      orderData?.orderCycle ||
-      orderData?.status ||
-      orderData?.Status ||
-      "Order details"
+  const orderStatus = normalizeOrderStatus(
+    orderData,
+    initialStatus ? String(initialStatus).trim() : "Order details"
   );
+  const canCancelOrder = orderStatus.trim().toLowerCase() === "order placement";
   const storeLoading = Boolean(loading.salesOrder || loading.deliveryAddress);
   const isLoading = localLoading || storeLoading;
   const storeError = error.salesOrder || error.deliveryAddress;
@@ -203,6 +215,40 @@ const OrderModal = ({ orderCode, isModalVisible, onClose }) => {
         );
       })
       .finally(() => setLocalLoading(false));
+  };
+
+  const handleCancelOrder = () => {
+    const code = String(orderCode || "").trim();
+    if (!code || !canCancelOrder || cancelling) return;
+
+    Alert.alert(
+      "Cancel Order",
+      `Are you sure you want to cancel order ${code}? This action cannot be undone.`,
+      [
+        { text: "Keep Order", style: "cancel" },
+        {
+          text: "Cancel Order",
+          style: "destructive",
+          onPress: async () => {
+            setCancelling(true);
+            try {
+              await dispatch(cancelOrder(code)).unwrap();
+              Alert.alert("Order Cancelled", `Order ${code} has been cancelled.`, [
+                { text: "OK", onPress: () => onClose?.() },
+              ]);
+            } catch (cancelError) {
+              const message =
+                cancelError?.message ||
+                (typeof cancelError === "string" ? cancelError : null) ||
+                "The order could not be cancelled. Please try again.";
+              Alert.alert("Cancellation Failed", message);
+            } finally {
+              setCancelling(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleDownloadInvoice = async () => {
@@ -637,21 +683,49 @@ const OrderModal = ({ orderCode, isModalVisible, onClose }) => {
                 </View>
               </View>
 
-              <TouchableOpacity
-                style={[styles.invoiceButton, invoiceLoading && styles.invoiceButtonDisabled]}
-                onPress={handleDownloadInvoice}
-                disabled={invoiceLoading || !orderItems.length}
-                activeOpacity={0.85}
-              >
-                {invoiceLoading ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Icon name="file-download" size={19} color="#FFFFFF" />
+              <View style={styles.footerActions}>
+                <TouchableOpacity
+                  style={[
+                    styles.invoiceButton,
+                    canCancelOrder && styles.footerActionFlex,
+                    invoiceLoading && styles.invoiceButtonDisabled,
+                  ]}
+                  onPress={handleDownloadInvoice}
+                  disabled={invoiceLoading || cancelling || !orderItems.length}
+                  activeOpacity={0.85}
+                >
+                  {invoiceLoading ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Icon name="file-download" size={19} color="#FFFFFF" />
+                  )}
+                  <Text style={styles.invoiceButtonText}>
+                    {invoiceLoading ? "Preparing…" : "Download Invoice"}
+                  </Text>
+                </TouchableOpacity>
+
+                {canCancelOrder && (
+                  <TouchableOpacity
+                    style={[
+                      styles.cancelOrderButton,
+                      styles.footerActionFlex,
+                      cancelling && styles.cancelOrderButtonDisabled,
+                    ]}
+                    onPress={handleCancelOrder}
+                    disabled={cancelling || invoiceLoading}
+                    activeOpacity={0.85}
+                  >
+                    {cancelling ? (
+                      <ActivityIndicator size="small" color="#B91C1C" />
+                    ) : (
+                      <Icon name="cancel" size={18} color="#B91C1C" />
+                    )}
+                    <Text style={styles.cancelOrderText}>
+                      {cancelling ? "Cancelling…" : "Cancel Order"}
+                    </Text>
+                  </TouchableOpacity>
                 )}
-                <Text style={styles.invoiceButtonText}>
-                  {invoiceLoading ? "Preparing Invoice…" : "Download Invoice PDF"}
-                </Text>
-              </TouchableOpacity>
+              </View>
             </View>
           </View>
         </SafeAreaView>
@@ -809,12 +883,19 @@ const styles = createWebSafeStyles({
   totalItemsValue: { fontSize: 13, fontWeight: "700", color: "#111827" },
   totalAmountLabel: { fontSize: 11, color: "#6b7280" },
   totalAmountValue: { fontSize: 14, fontWeight: "700", color: "#b91c1c" },
+  footerActions: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 12,
+  },
+  footerActionFlex: {
+    flex: 1,
+  },
   invoiceButton: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    marginTop: 12,
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderRadius: 12,
@@ -822,6 +903,20 @@ const styles = createWebSafeStyles({
   },
   invoiceButtonDisabled: { opacity: 0.6 },
   invoiceButtonText: { color: "white", fontSize: 14, fontWeight: "700" },
+  cancelOrderButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    backgroundColor: "#FEF2F2",
+  },
+  cancelOrderButtonDisabled: { opacity: 0.6 },
+  cancelOrderText: { color: "#B91C1C", fontSize: 14, fontWeight: "700" },
   loaderContainer: { flex: 1, backgroundColor: "rgba(15,23,42,0.7)", justifyContent: "center", alignItems: "center" },
   loaderCard: { backgroundColor: "white", padding: 20, borderRadius: 16, alignItems: "center", width: width * 0.7 },
   loaderText: { marginTop: 10, fontSize: 14, color: "#4b5563" },

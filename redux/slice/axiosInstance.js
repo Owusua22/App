@@ -120,10 +120,13 @@ const logRequestError = (error) => {
     method: config?.method?.toUpperCase(),
     url: getRequestUrl(config),
     endpoint: config?.params?.endpoint,
+    client: config?.params?.client,
+    target: config?.params?.target,
     status: response?.status,
     code: error?.code,
     message: error?.message || "Request failed without an error message.",
-    // Never log request params, bodies, tokens or backend response bodies.
+    // Log only safe route selectors; never log other params, bodies, tokens,
+    // or backend response bodies.
   });
 };
 

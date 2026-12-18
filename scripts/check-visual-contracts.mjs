@@ -18,7 +18,7 @@ assert.doesNotMatch(carousel, /THE FRANKO EDIT|Find your/);
 assert.match(read('App.js'), /createNativeStackNavigator/);
 assert.match(read('App.js'), /Inter_400Regular/);
 assert.match(read('components/AppText.js'), /fontFamily: family/);
-assert.match(card, /name="shopping-cart"/);
+assert.match(card, /'shopping-cart'/, 'Shared cards keep the add-to-cart icon when a product is not already in the cart');
 assert.match(card, /getProductImageUri\(product\)/, 'Card images must follow the database image fields');
 assert.match(card, /onLoadStart=\{onImageLoadStart\}/, 'Remote images need a visible delayed loader');
 assert.match(read('components/CatalogFetchNotice.js'), /ActivityIndicator/);
@@ -48,11 +48,15 @@ assert.match(read('components/ProductCard.js'), /<CatalogProductCard/);
 assert.match(read('components/ComboComponent.js'), /<CatalogProductCard/);
 
 const checkout = read('screens/orders/CheckoutScreen.js');
-for (const section of ['renderDelivery()', 'renderPayment()', 'renderSummary()', 'stepStrip', 'Place Order']) {
+for (const section of ['Delivery Details', 'Order Summary', 'Payment Method', 'renderForm()', 'renderPaymentModal()', 'renderOtpModal()', 'renderApprovalModal()', 'Place Order']) {
   assert.ok(checkout.includes(section), `Checkout is missing ${section}`);
 }
-for (const operation of ['validateCart', 'checkoutOrder', 'payment']) {
-  assert.match(checkout.toLowerCase(), new RegExp(operation.toLowerCase()));
+for (const operation of ['validateCart', 'checkOutOrder', 'paymentOutcome', 'sendMoMoOtp', 'verifyMoMoOtp', 'POLL_WINDOW_MS = 120000', 'PaymentHelpScreen']) {
+  assert.ok(checkout.toLowerCase().includes(operation.toLowerCase()), `Checkout is missing ${operation}`);
+}
+const paymentHelp = read('screens/orders/PaymentHelpScreen.js');
+for (const operation of ['AUTO_CHECK_DELAY_MS = 120_000', 'checkTransactionStatus', 'navigateToCancel']) {
+  assert.ok(paymentHelp.includes(operation), `Payment help is missing ${operation}`);
 }
 const account = read('screens/account/AccountScreen.js');
 for (const route of ['AddressManagement', 'OrderHistoryScreen', 'Wishlist', 'CustomerService']) assert.ok(account.includes(route));

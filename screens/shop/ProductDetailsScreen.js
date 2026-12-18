@@ -1,6 +1,19 @@
 import { createWebSafeStyles } from '../../theme/webSafeStyles';
 import React, { useEffect, useState, useMemo, useRef } from "react";
-import { View, TouchableOpacity, ScrollView, StyleSheet, Share, ActivityIndicator, Modal, Dimensions, Animated, Alert, useWindowDimensions, Platform, Pressable } from 'react-native';
+import {
+  View,
+  TouchableOpacity,
+  ScrollView,
+  Share,
+  ActivityIndicator,
+  Modal,
+  Dimensions,
+  Animated,
+  Alert,
+  useWindowDimensions,
+  Platform,
+  Pressable,
+} from 'react-native';
 import Text from '../../components/AppText';
 import CachedImage from '../../components/CachedImage';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -13,7 +26,7 @@ import NetInfo from "@react-native-community/netinfo";
 import Icon from "react-native-vector-icons/MaterialIcons";
 
 import { fetchProductById, fetchPaginatedProducts } from '../../redux/slice/productSlice';
-import { addToCart, getCartById, updateCartItem } from '../../redux/slice/cartSlice';
+import { addToCart, getCartById } from '../../redux/slice/cartSlice';
 import { getProductImageUri } from '../../utils/ImageCache';
 
 import { OptimizedProductList } from '../../components/ProductCard';
@@ -33,6 +46,7 @@ const palette = {
   bg: "#F7FAF8",
   card: "#ffffff",
   border: "#E5EEE6",
+  skeleton: "#E5EEE6",
 
   primary: "#086942",
   primaryDeep: "#086942",
@@ -244,28 +258,109 @@ const MoneyRow = ({ label, value, bold = false }) => (
 );
 
 /* ---------------- skeleton ---------------- */
-const ProductDetailSkeleton = () => (
-  <SafeAreaView edges={[]} style={styles.safeArea}>
-    <View style={styles.skeletonHeaderBar}>
-      <View style={styles.skeletonBackBtn} />
-      <View style={styles.skeletonHeaderTextBlock}>
-        <View style={styles.skeletonLineShort} />
-        <View style={[styles.skeletonLineTiny, { marginTop: 6 }]} />
-      </View>
-      <View style={styles.skeletonShareBtn} />
-    </View>
+const ProductDetailSkeleton = ({ wideLayout, imageHeight, onBack }) => {
+  const pulseAnim = useRef(new Animated.Value(0.45)).current;
 
-    <ScrollView contentContainerStyle={styles.skeletonScroll} showsVerticalScrollIndicator={false}>
-      <View style={styles.skeletonImageCard}>
-        <View style={styles.skeletonImageBox} />
-        <View style={styles.skeletonSummaryBox}>
-          <View style={styles.skeletonLineLg} />
-          <View style={[styles.skeletonLineMd, { width: "60%", marginTop: 10 }]} />
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0.45,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulseAnim]);
+
+  return (
+    <SafeAreaView edges={[]} style={styles.safeArea}>
+      <View style={styles.container}>
+        {/* Sticky header matching actual UI */}
+        <View style={styles.stickyHeader}>
+          <View style={styles.headerRow}>
+            <TouchableOpacity onPress={onBack} style={styles.backButton} activeOpacity={0.8}>
+              <Icon name="arrow-back-ios" size={20} color={palette.primaryDeep} />
+            </TouchableOpacity>
+
+            <Animated.View style={[styles.headerTitleBlock, { opacity: pulseAnim }]}>
+              <View style={styles.skeletonHeaderTitle} />
+            </Animated.View>
+
+            <View style={styles.shareButton}>
+              <Icon name="share" size={20} color={palette.primaryDeep} />
+            </View>
+          </View>
+        </View>
+
+        <ScrollView
+          style={styles.scrollView}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: 96, width: '100%', maxWidth: 1100, alignSelf: 'center' },
+          ]}
+        >
+          <View style={[styles.gridWrapper, { flexDirection: wideLayout ? 'row' : 'column' }]}>
+            {/* Left column: image + summary */}
+            <View style={[styles.leftColumn, { flex: wideLayout ? 1 : 0 }]}>
+              <View style={styles.imageCard}>
+                <View style={[styles.imageOuter, { height: imageHeight }]}>
+                  <ActivityIndicator size="large" color={palette.primary} />
+                </View>
+
+                <Animated.View style={[styles.summaryBody, { opacity: pulseAnim }]}>
+                  <View style={styles.skeletonTitleLine} />
+                  <View style={[styles.skeletonTitleLine, { width: "58%", marginTop: 8 }]} />
+
+                  <View style={styles.skeletonPriceRow}>
+                    <View style={styles.skeletonPrice} />
+                    <View style={styles.skeletonOldPrice} />
+                    <View style={styles.skeletonBadge} />
+                  </View>
+
+                  <View style={styles.trustRow}>
+                    <View style={styles.skeletonPill} />
+                    <View style={[styles.skeletonPill, { width: 98 }]} />
+                    <View style={[styles.skeletonPill, { width: 132 }]} />
+                  </View>
+                </Animated.View>
+              </View>
+            </View>
+
+            {/* Right column: specs card */}
+            <View style={[styles.rightColumn, { flex: wideLayout ? 1 : 0, marginTop: wideLayout ? 0 : 12 }]}>
+              <View style={styles.specsCard}>
+                <View style={styles.specsHeader}>
+                  <Animated.View style={[styles.skeletonSpecsHeader, { opacity: pulseAnim }]} />
+                </View>
+                <Animated.View style={[styles.specsBody, { opacity: pulseAnim }]}>
+                  <View style={styles.skeletonSpecLine} />
+                  <View style={[styles.skeletonSpecLine, { width: "90%", marginTop: 10 }]} />
+                  <View style={[styles.skeletonSpecLine, { width: "74%", marginTop: 10 }]} />
+                  <View style={[styles.skeletonSpecLine, { width: "82%", marginTop: 18 }]} />
+                  <View style={[styles.skeletonSpecLine, { width: "64%", marginTop: 10 }]} />
+                </Animated.View>
+              </View>
+            </View>
+          </View>
+        </ScrollView>
+
+        {/* Sticky bottom bar */}
+        <View style={styles.bottomBar}>
+          <Animated.View style={[styles.skeletonBottomBtn, { opacity: pulseAnim }]} />
         </View>
       </View>
-    </ScrollView>
-  </SafeAreaView>
-);
+    </SafeAreaView>
+  );
+};
 
 /* ---------------- related helpers ---------------- */
 const RELATED_LIMIT = 10;
@@ -304,7 +399,15 @@ const ProductDetailsScreen = () => {
 
   const { productId } = route.params;
 
-  const { currentProduct, products: fullProducts, paginatedProducts, loading: productsLoading } = useSelector((state) => state.products);
+  const {
+    currentProduct,
+    currentProductId,
+    currentProductLoading,
+    currentProductError,
+    products: fullProducts,
+    paginatedProducts,
+    loading: productsLoading,
+  } = useSelector((state) => state.products);
   const products = fullProducts?.length ? fullProducts : paginatedProducts;
   const { cartItems, cartId, loading: cartLoading } = useSelector((state) => state.cart);
 
@@ -313,7 +416,6 @@ const ProductDetailsScreen = () => {
   const [networkStatus, setNetworkStatus] = useState(true);
   const [cartSyncError, setCartSyncError] = useState(null);
 
-  const [mobileQty, setMobileQty] = useState(1);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
   const [addingRelatedToCart, setAddingRelatedToCart] = useState({});
 
@@ -336,8 +438,6 @@ const ProductDetailsScreen = () => {
   useEffect(() => {
     let cancelled = false;
     let cancelIdle = null;
-    // Load the selected item first. Related products are a small paginated,
-    // idle-time request instead of a full-catalog request competing with its image.
     dispatch(fetchProductById(productId)).finally(() => {
       if (!cancelled && (!products || products.length === 0)) {
         cancelIdle = scheduleIdle(() => {
@@ -363,7 +463,7 @@ const ProductDetailsScreen = () => {
       const online = !!state.isConnected && !!state.isInternetReachable;
       setNetworkStatus(online);
       if (!online) {
-        setCartSyncError("You're offline. Cart changes will sync when connection is restored.");
+        setCartSyncError("You're offline. Reconnect to add products or manage your cart.");
       } else {
         setCartSyncError(null);
         if (cartId) syncCartWithDatabase();
@@ -387,22 +487,16 @@ const ProductDetailsScreen = () => {
   };
 
   /* ----- product resolution ----- */
-  const productFromList = useMemo(() => {
-    if (!Array.isArray(products)) return null;
-    return products.find((p) => String(p.productID) === String(productId)) || null;
-  }, [products, productId]);
-
   const productFromApi = useMemo(() => {
+    if (String(currentProductId ?? "") !== String(productId)) return null;
     const p = Array.isArray(currentProduct) ? currentProduct[0] : currentProduct;
     if (!p) return null;
-    return String(p.productID) === String(productId) ? p : null;
-  }, [currentProduct, productId]);
+    const resolvedId = p.productID ?? p.ProductID ?? p.ProductId ?? productId;
+    return String(resolvedId) === String(productId) ? p : null;
+  }, [currentProduct, currentProductId, productId]);
 
-  // Paint the cached catalog entry immediately, then replace it with the
-  // freshest database record when the single-product request completes.
-  const product = productFromApi || productFromList;
+  const product = productFromApi;
 
-  // Keep the Recent view in sync regardless of which catalog opened details.
   useEffect(() => {
     if (!product?.productID) return;
     let cancelled = false;
@@ -420,7 +514,10 @@ const ProductDetailsScreen = () => {
     })();
     return () => { cancelled = true; };
   }, [product?.productID]);
-  const isSwitchingOrLoadingCorrectProduct = !product && productsLoading;
+
+  const isSwitchingOrLoadingCorrectProduct =
+    !product &&
+    (String(currentProductId ?? "") !== String(productId) || currentProductLoading);
 
   useEffect(() => {
     if (!product) return;
@@ -446,7 +543,6 @@ const ProductDetailsScreen = () => {
   const inStock = !!product && !outOfStock;
 
   const imageUrl = useMemo(() => getValidImageUrl(product), [product]);
-
 
   const discountPercent = useMemo(() => {
     const oldP = Number(product?.oldPrice || 0);
@@ -496,12 +592,6 @@ const ProductDetailsScreen = () => {
     return cartItems.find((it) => String(it.productId) === pid) || null;
   }, [cartItems, product, productId]);
 
-  useEffect(() => {
-    const q = Number(cartLineForThisProduct?.quantity);
-    if (Number.isFinite(q) && q > 0) setMobileQty(q);
-    else setMobileQty(1);
-  }, [cartLineForThisProduct]);
-
   const isCartButtonLoading = isAddingToCart || cartLoading;
 
   /* ----- basket sheet controls ----- */
@@ -531,78 +621,57 @@ const ProductDetailsScreen = () => {
     }
   };
 
-  const refreshCartAndPersist = async () => {
-    if (!cartId) return null;
-    const updated = await dispatch(getCartById(cartId)).unwrap();
-    if (Array.isArray(updated)) {
-      await AsyncStorage.setItem("cart", JSON.stringify(updated));
-      return updated;
-    }
-    return null;
-  };
-
-  const addProductToCartWithSync = async (p, quantity = 1) => {
-    if (!p) return null;
+  const addProductToCartWithSync = async (p) => {
+    if (!p) throw new Error("Product details are unavailable.");
     if (!networkStatus) {
-      setCartSyncError("No internet connection. Please check your network.");
-      return null;
+      throw new Error("No internet connection. Please reconnect before adding this item.");
     }
-    const payload = { cartId, productId: p.productID, price: p.price, quantity };
-    await dispatch(addToCart(payload)).unwrap();
-    return await refreshCartAndPersist();
+    return dispatch(addToCart({
+      cartId,
+      productId: p.productID ?? p.ProductID ?? p.ProductId,
+      price: p.price ?? p.Price,
+      quantity: 1,
+      product: p,
+    })).unwrap();
   };
 
-  const updateProductQtyWithSync = async (productIdToUpdate, quantity) => {
-    if (!cartId) return null;
-    await dispatch(updateCartItem({ cartId, productId: productIdToUpdate, quantity })).unwrap();
-    return await refreshCartAndPersist();
+  const makeBasketSummary = (p, result, basketTotalBefore) => {
+    const updatedCart = result?.cartItems;
+    const productIdValue = String(p.productID ?? p.ProductID ?? p.ProductId);
+    const updatedLine = Array.isArray(updatedCart)
+      ? updatedCart.find((item) => String(item.productId) === productIdValue)
+      : null;
+    const qty = Number(updatedLine?.quantity ?? result?.item?.quantity ?? 1);
+    const unit = Number(updatedLine?.price ?? result?.item?.price ?? p.price ?? p.Price ?? 0);
+    const lineTotal = qty * unit;
+    const alreadyInCart = Boolean(result?.alreadyInCart);
+    return {
+      productName: updatedLine?.productName || result?.item?.productName || p.productName || p.ProductName,
+      qty,
+      unit,
+      lineTotal,
+      alreadyInCart,
+      basketTotalDisplay: Array.isArray(updatedCart)
+        ? calcCartTotal(updatedCart)
+        : basketTotalBefore + (alreadyInCart ? 0 : lineTotal),
+    };
   };
 
-  /**
-   * ✅ IMPLEMENTED (your exact rule):
-   * Every time the sheet opens, show:
-   *   Basket total (display) = Basket total (BEFORE) + Item total
-   * If basket total before is 0, this naturally displays the item total.
-   */
   const handleStickyAddOrUpdate = async () => {
     if (!product || outOfStock) return;
+    if (cartLineForThisProduct) {
+      navigation.navigate("cart");
+      return;
+    }
 
-    const desiredQty = Math.max(1, Math.min(99, Number(mobileQty) || 1));
-
-    // snapshot BEFORE cart update
     const basketTotalBefore = Number(basketTotal) || 0;
-
     try {
       setIsAddingToCart(true);
-
-      let updatedCart = null;
-
-      if (cartLineForThisProduct?.productId && cartId) {
-        updatedCart = await updateProductQtyWithSync(cartLineForThisProduct.productId, desiredQty);
-      } else {
-        updatedCart = await addProductToCartWithSync(product, desiredQty);
-      }
-
-      const updatedLine =
-        Array.isArray(updatedCart) &&
-        updatedCart.find((it) => String(it.productId) === String(product.productID));
-
-      const qtyInCart = Number(updatedLine?.quantity ?? desiredQty);
-      const unit = Number(updatedLine?.price ?? product.price ?? 0);
-      const lineTotal = qtyInCart * unit;
-
-      // ✅ REQUIRED DISPLAY
-      const basketTotalDisplay = basketTotalBefore + (Number(lineTotal) || 0);
-
-      openBasketSheet({
-        productName: product.productName,
-        qty: qtyInCart,
-        unit,
-        lineTotal,
-        basketTotalDisplay,
-      });
-    } catch {
-      setCartSyncError("Failed to update cart. Please try again.");
+      setCartSyncError(null);
+      const result = await addProductToCartWithSync(product);
+      openBasketSheet(makeBasketSummary(product, result, basketTotalBefore));
+    } catch (error) {
+      setCartSyncError(error?.message || "Failed to add product to cart. Please try again.");
     } finally {
       setIsAddingToCart(false);
     }
@@ -610,41 +679,37 @@ const ProductDetailsScreen = () => {
 
   const handleAddRelatedToCart = async (p) => {
     if (!p || isOutOfStock(p)) return;
-
-    // snapshot BEFORE cart update
     const basketTotalBefore = Number(basketTotal) || 0;
-
     try {
       setAddingRelatedToCart((prev) => ({ ...prev, [p.productID]: true }));
-
-      const updatedCart = await addProductToCartWithSync(p, 1);
-
-      const updatedLine =
-        Array.isArray(updatedCart) && updatedCart.find((it) => String(it.productId) === String(p.productID));
-
-      const qtyInCart = Number(updatedLine?.quantity ?? 1);
-      const unit = Number(updatedLine?.price ?? p.price ?? 0);
-      const lineTotal = qtyInCart * unit;
-
-      // ✅ REQUIRED DISPLAY
-      const basketTotalDisplay = basketTotalBefore + (Number(lineTotal) || 0);
-
-      openBasketSheet({
-        productName: p.productName,
-        qty: qtyInCart,
-        unit,
-        lineTotal,
-        basketTotalDisplay,
-      });
-    } catch {
-      setCartSyncError("Failed to add product to cart. Please try again.");
+      const result = await addProductToCartWithSync(p);
+      openBasketSheet(makeBasketSummary(p, result, basketTotalBefore));
+      setCartSyncError(null);
+    } catch (error) {
+      setCartSyncError(error?.message || "Failed to add product to cart. Please try again.");
     } finally {
       setAddingRelatedToCart((prev) => ({ ...prev, [p.productID]: false }));
     }
   };
 
   /* ---------------- early returns ---------------- */
-  if (isSwitchingOrLoadingCorrectProduct) return <ProductDetailSkeleton />;
+  if (isSwitchingOrLoadingCorrectProduct) {
+    return (
+      <ProductDetailSkeleton
+        wideLayout={wideLayout}
+        imageHeight={imageHeight}
+        onBack={() => navigation.goBack()}
+      />
+    );
+  }
+
+  const productErrorMessage =
+    typeof currentProductError === "string"
+      ? currentProductError
+      : currentProductError?.message ??
+        currentProductError?.responseMessage ??
+        currentProductError?.data?.message ??
+        "";
 
   if (!product) {
     return (
@@ -664,14 +729,18 @@ const ProductDetailsScreen = () => {
 
         <View style={{ padding: 16 }}>
           <Text style={{ textAlign: "center", color: palette.gray, fontSize: 15, fontFamily: font.medium }}>
-            Product not found.
+            {productErrorMessage || "Product details could not be loaded from the database."}
           </Text>
         </View>
       </SafeAreaView>
     );
   }
 
-  const addBtnLabel = outOfStock ? "OUT OF STOCK" : "ADD TO CART";
+  const addBtnLabel = outOfStock
+    ? "OUT OF STOCK"
+    : cartLineForThisProduct
+      ? "VIEW IN CART"
+      : "ADD TO CART";
 
   /* ---------------- render ---------------- */
   return (
@@ -707,7 +776,15 @@ const ProductDetailsScreen = () => {
           ref={scrollRef}
           style={styles.scrollView}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(24, bottomBarHeight + 16), width: '100%', maxWidth: 1100, alignSelf: 'center' }]}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingBottom: Math.max(24, bottomBarHeight + 16),
+              width: '100%',
+              maxWidth: 1100,
+              alignSelf: 'center',
+            },
+          ]}
         >
           <Animated.View
             key={String(productId)}
@@ -816,36 +893,7 @@ const ProductDetailsScreen = () => {
           </View>
         </ScrollView>
 
-        {/* Bottom bar */}
         <View style={styles.bottomBar} onLayout={(e) => setBottomBarHeight(e.nativeEvent.layout.height)}>
-          <View style={styles.qtyWrapper}>
-            <View style={styles.qtyBox}>
-              <TouchableOpacity
-                style={styles.qtyBtn}
-                onPress={() => setMobileQty((q) => Math.max(1, q - 1))}
-                disabled={outOfStock || mobileQty <= 1}
-              >
-                <Icon
-                  name="remove"
-                  size={20}
-                  color={outOfStock || mobileQty <= 1 ? palette.muted : palette.primaryDeep}
-                />
-              </TouchableOpacity>
-
-              <View style={styles.qtyValueBox}>
-                <Text style={styles.qtyValueText}>{mobileQty}</Text>
-              </View>
-
-              <TouchableOpacity
-                style={styles.qtyBtn}
-                onPress={() => setMobileQty((q) => Math.min(99, q + 1))}
-                disabled={outOfStock}
-              >
-                <Icon name="add" size={20} color={outOfStock ? palette.muted : palette.primaryDeep} />
-              </TouchableOpacity>
-            </View>
-          </View>
-
           <TouchableOpacity
             style={[styles.bottomAddBtn, outOfStock && styles.bottomAddBtnDisabled]}
             disabled={isCartButtonLoading || outOfStock}
@@ -894,7 +942,9 @@ const ProductDetailsScreen = () => {
                       <Text style={styles.basketProductName} numberOfLines={1}>
                         {lastAddedSummary?.productName}
                       </Text>
-                      <Text style={styles.basketAddedText}>Added to basket</Text>
+                      <Text style={styles.basketAddedText}>
+                        {lastAddedSummary?.alreadyInCart ? "Already in your basket · edit in Cart" : "Added to basket"}
+                      </Text>
                     </View>
                   </View>
 
@@ -907,7 +957,6 @@ const ProductDetailsScreen = () => {
                       bold
                     />
                     <View style={styles.divider} />
-                    {/* ✅ This is the REQUIRED value: basket total (before) + item total */}
                     <MoneyRow
                       label="Basket total"
                       value={`₵${formatPrice(lastAddedSummary?.basketTotalDisplay ?? 0)}.00`}
@@ -1015,9 +1064,9 @@ const styles = createWebSafeStyles({
   rightColumn: { flex: screenWidth >= 768 ? 1 : 0, marginTop: screenWidth >= 768 ? 0 : 12 },
 
   imageCard: {
-    borderRadius: 20,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: palette.border,
+    borderColor: '#D5E6DB',
     backgroundColor: palette.card,
     padding: 12,
     shadowColor: "#000",
@@ -1025,14 +1074,9 @@ const styles = createWebSafeStyles({
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     elevation: 4,
-
-    borderRadius: 12,
-    borderColor: '#D5E6DB',
   },
   imageOuter: {
     borderRadius: 18,
-    borderWidth: 1,
-    borderColor: palette.border,
     backgroundColor: "#F2F9F4",
     borderWidth: 0,
     overflow: "hidden",
@@ -1045,21 +1089,13 @@ const styles = createWebSafeStyles({
   imagePlaceholderText: { marginTop: 6, fontSize: 12, color: palette.muted, fontFamily: font.bold },
 
   summaryCard: {
-    marginTop: 12,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: palette.card,
-    overflow: "hidden",
-
-    borderRadius: 12,
-    borderColor: '#D5E6DB',
-    borderWidth: 0,
     marginTop: 0,
     borderRadius: 0,
+    borderWidth: 0,
+    backgroundColor: palette.card,
+    overflow: "hidden",
   },
   summaryBody: { padding: 13 },
-  productEyebrow: { color: '#086942', fontSize: 10, fontWeight: '900', letterSpacing: 1.2, marginBottom: 5 },
 
   productName: { fontSize: 20, color: palette.text, fontFamily: font.black },
   priceRow: { flexDirection: "row", alignItems: "flex-end", flexWrap: "wrap", marginTop: 8 },
@@ -1097,14 +1133,11 @@ const styles = createWebSafeStyles({
 
   // specs
   specsCard: {
-    borderRadius: 20,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: palette.border,
+    borderColor: '#D5E6DB',
     backgroundColor: palette.card,
     overflow: "hidden",
-
-    borderRadius: 12,
-    borderColor: '#D5E6DB',
   },
   specsHeader: {
     paddingHorizontal: 12,
@@ -1166,18 +1199,6 @@ const styles = createWebSafeStyles({
     gap: 10,
     zIndex: 30,
   },
-  qtyWrapper: { width: 132 },
-  qtyBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: "#fafafa",
-  },
-  qtyBtn: { paddingVertical: 10, paddingHorizontal: 12 },
-  qtyValueBox: { width: 40, alignItems: "center", justifyContent: "center" },
-  qtyValueText: { fontSize: 16, color: palette.text, fontFamily: font.black },
 
   bottomAddBtn: {
     flex: 1,
@@ -1276,32 +1297,66 @@ const styles = createWebSafeStyles({
   },
 
   // skeleton
-  skeletonHeaderBar: {
-    height: 60,
+  skeletonHeaderTitle: {
+    height: 16,
+    width: "62%",
+    borderRadius: 8,
+    backgroundColor: palette.skeleton,
+  },
+  skeletonTitleLine: {
+    height: 20,
+    width: "88%",
+    borderRadius: 8,
+    backgroundColor: palette.skeleton,
+  },
+  skeletonPriceRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: palette.border,
-    backgroundColor: palette.bg,
+    gap: 10,
+    marginTop: 12,
   },
-  skeletonBackBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "#E5EEE6" },
-  skeletonShareBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: "#E5EEE6" },
-  skeletonHeaderTextBlock: { flex: 1, marginHorizontal: 12 },
-  skeletonScroll: { paddingHorizontal: 12, paddingTop: 12, paddingBottom: 160 },
-  skeletonImageCard: {
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: palette.border,
-    backgroundColor: "#fff",
-    padding: 12,
+  skeletonPrice: {
+    height: 28,
+    width: 118,
+    borderRadius: 8,
+    backgroundColor: palette.skeleton,
   },
-  skeletonImageBox: { borderRadius: 18, height: 280, backgroundColor: "#E5EEE6", marginBottom: 12 },
-  skeletonSummaryBox: { borderRadius: 16, borderWidth: 1, borderColor: palette.border, padding: 12 },
-  skeletonLineLg: { height: 18, borderRadius: 9, backgroundColor: "#E5EEE6", width: "80%" },
-  skeletonLineMd: { height: 14, borderRadius: 9, backgroundColor: "#E5EEE6", width: "70%" },
-  skeletonLineShort: { height: 14, borderRadius: 9, backgroundColor: "#E5EEE6", width: "55%" },
-  skeletonLineTiny: { height: 12, borderRadius: 9, backgroundColor: "#E5EEE6", width: "75%" },
+  skeletonOldPrice: {
+    height: 14,
+    width: 68,
+    borderRadius: 7,
+    backgroundColor: palette.skeleton,
+  },
+  skeletonBadge: {
+    height: 24,
+    width: 52,
+    borderRadius: 999,
+    backgroundColor: palette.primarySoft,
+  },
+  skeletonPill: {
+    height: 30,
+    width: 124,
+    borderRadius: 999,
+    backgroundColor: palette.primarySoft,
+  },
+  skeletonSpecsHeader: {
+    height: 15,
+    width: 120,
+    borderRadius: 7,
+    backgroundColor: palette.skeleton,
+  },
+  skeletonSpecLine: {
+    height: 14,
+    width: "100%",
+    borderRadius: 7,
+    backgroundColor: palette.skeleton,
+  },
+  skeletonBottomBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: 16,
+    backgroundColor: palette.skeleton,
+  },
 });
 
 export default ProductDetailsScreen;

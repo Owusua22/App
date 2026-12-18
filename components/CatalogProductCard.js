@@ -39,6 +39,11 @@ const CatalogProductCard = memo(({
   const [showImageLoader, setShowImageLoader] = useState(false);
   const imageLoaderTimer = useRef(null);
   const wished = useSelector((state) => state.wishlist?.items?.some((item) => String(item.productID) === String(product.productID)) || false);
+  const inCart = useSelector((state) =>
+    state.cart?.cartItems?.some((item) =>
+      String(item.productId ?? item.productID ?? item.ProductID) === String(product.productID)
+    ) || false
+  );
   const imageUri = getProductImageUri(product);
   const onImageLoadStart = useCallback(() => {
     clearTimeout(imageLoaderTimer.current);
@@ -65,14 +70,23 @@ const CatalogProductCard = memo(({
 
   const addProduct = useCallback(() => {
     if (busy) return;
+    if (inCart) {
+      navigation.navigate('cart');
+      return;
+    }
     if (onAddToCart) { onAddToCart(product); return; }
     setAddingInternally(true);
-    dispatch(addToCart({ productId: product.productID, price: product.price, quantity: 1 }))
+    dispatch(addToCart({ productId: product.productID, price: product.price, quantity: 1, product }))
       .unwrap()
-      .then(() => Alert.alert('Added to cart', `${product.productName} added to your cart.`))
+      .then((result) => Alert.alert(
+        result?.alreadyInCart ? 'Already in cart' : 'Added to cart',
+        result?.alreadyInCart
+          ? `${product.productName} is already in your cart. You can change its quantity there.`
+          : `${product.productName} added to your cart.`
+      ))
       .catch((error) => Alert.alert('Could not add to cart', String(error?.message || error || 'Please try again.')))
       .finally(() => setAddingInternally(false));
-  }, [busy, dispatch, onAddToCart, product]);
+  }, [busy, dispatch, inCart, navigation, onAddToCart, product]);
 
   const toggleWishlist = useCallback((event) => {
     event?.stopPropagation?.();
@@ -103,8 +117,8 @@ const CatalogProductCard = memo(({
         </View>
       </Pressable>
       <View style={styles.actionRow}>
-        <Pressable onPress={addProduct} disabled={busy} style={[styles.cart, busy && styles.cartDisabled]} accessibilityRole="button" accessibilityLabel={`Add ${product.productName} to cart`}>
-          {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Feather name="shopping-cart" size={17} color="#FFFFFF" />}
+        <Pressable onPress={addProduct} disabled={busy} style={[styles.cart, inCart && styles.cartInCart, busy && styles.cartDisabled]} accessibilityRole="button" accessibilityLabel={inCart ? `View ${product.productName} in cart` : `Add ${product.productName} to cart`}>
+          {busy ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Feather name={inCart ? 'check' : 'shopping-cart'} size={17} color={inCart ? franko.primary : '#FFFFFF'} />}
         </Pressable>
       </View>
     </View>
@@ -130,5 +144,6 @@ const styles = StyleSheet.create({
   oldPrice: { color: franko.muted, fontSize: 10, textDecorationLine: 'line-through' },
   actionRow: { height: 43, paddingHorizontal: 9, paddingBottom: 7, alignItems: 'flex-end', justifyContent: 'flex-end' },
   cart: { width: 35, height: 35, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: franko.primary },
+  cartInCart: { backgroundColor: '#E6FAEF', borderWidth: 1, borderColor: '#B7E4C7' },
   cartDisabled: { opacity: 0.55 },
 });
