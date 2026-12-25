@@ -1,26 +1,31 @@
 {
   "expo": {
-    "name": "FrankoTrading",
+    "name": "Franko Trading",
     "slug": "Franko",
-    "version": "70.0.1",
+    "version": "70.1.0",
     "orientation": "default",
     "icon": "./assets/logo.png",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.poldark.mrfranky2",
-      "buildNumber": "600008",
+      "buildNumber": "700100",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSLocationWhenInUseUsageDescription": "Franko Trading uses your location only when you tap \"Use My Current Location\" to fill your delivery address and delivery fee. You can also pick a delivery town from the list instead."
       }
     },
     "android": {
       "package": "com.poldark.mrfranky2",
-      "versionCode": 700001,
+      "versionCode": 700100,
       "adaptiveIcon": {
         "foregroundImage": "./assets/logo.png",
         "backgroundColor": "#ffffff"
-      }
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
     },
     "web": {
       "favicon": "./assets/logo.png"
@@ -60,6 +65,12 @@
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Franko Trading uses your location only when you tap \"Use My Current Location\" to fill your delivery address and delivery fee. You can also pick a delivery town from the list instead."
         }
       ]
     ]

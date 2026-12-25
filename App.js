@@ -5,6 +5,7 @@ import {
  
   View,
   ActivityIndicator,
+  Alert,
   Image,
   StatusBar as RNStatusBar,
   Animated,
@@ -33,11 +34,13 @@ import NetInfo from "@react-native-community/netinfo";
 
 import { loadWishlistFromStorage } from './redux/wishlistSlice';
 import { checkAuthStatus, selectIsAuthChecked } from './redux/slice/customerSlice';
+import { clearCart } from './redux/slice/cartSlice';
 import { navigationRef, reset, flushAuthRedirect } from './services/navigationService';
 import {
   updateLastActivity,
   checkActiveSession,
 } from './redux/slice/axiosInstance';
+import { recoverPendingPaidOrder } from './utils/paymentDispatch';
 import ForceUpdateGate from './config/ForceUpdateGate';
 import { franko } from './theme/franko';
 import { useFonts } from 'expo-font';
@@ -311,6 +314,25 @@ const WelcomeScreen = ({ onReady }) => {
 };
 
 /* ------------------------------------------------------------------ */
+/* Interrupted paid-order recovery                                     */
+/* ------------------------------------------------------------------ */
+// If the app died between a confirmed Mobile Money payment and order
+// creation, the pending intent is dispatched once at startup and the user is
+// told their order went through. Nothing runs when no intent is pending.
+let recoveredOrderIdToAnnounce = null;
+
+const flushRecoveredOrderAnnouncement = () => {
+  if (!recoveredOrderIdToAnnounce || !navigationRef.isReady()) return;
+  const orderId = recoveredOrderIdToAnnounce;
+  recoveredOrderIdToAnnounce = null;
+  Alert.alert(
+    "Order completed",
+    `Your recent Mobile Money payment was confirmed and your order has been placed.\nReference: ${orderId}`,
+    [{ text: "View Order", onPress: () => navigationRef.navigate("OrderPlacedScreen", { orderId, paymentConfirmed: true }) }]
+  );
+};
+
+/* ------------------------------------------------------------------ */
 /* Screen wrappers                                                     */
 /* ------------------------------------------------------------------ */
 const withFooter = (Screen, { header = false } = {}) => {
@@ -475,6 +497,22 @@ const AppContent = () => {
         await checkActiveSession({ logoutIfExpiredWhileAway: true });
         await dispatch(checkAuthStatus()).unwrap();
         await updateLastActivity();
+        // Dispatch any paid order that was interrupted before fulfilment.
+        // Only runs when a pending intent exists; requires the (now resolved)
+        // customer session for the authenticated order endpoints.
+        try {
+          const recovery = await recoverPendingPaidOrder({
+            dispatch,
+            cleanup: async () => {
+              await dispatch(clearCart()).unwrap().catch(() => {});
+            },
+          });
+          if (recovery?.recovered && recovery.orderId) {
+            recoveredOrderIdToAnnounce = recovery.orderId;
+          }
+        } catch (recoveryError) {
+          console.log("[App] Paid-order recovery will retry on next launch");
+        }
       } catch (error) {
         console.log("[App] Auth initialization completed");
       } finally {
@@ -498,7 +536,10 @@ const AppContent = () => {
   // dismissed and the navigator is mounted.
   useEffect(() => {
     if (!canRedirect) return undefined;
-    const timer = setTimeout(flushAuthRedirect, 0);
+    const timer = setTimeout(() => {
+      flushAuthRedirect();
+      flushRecoveredOrderAnnouncement();
+    }, 0);
     return () => clearTimeout(timer);
   }, [canRedirect]);
 

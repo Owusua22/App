@@ -1,6 +1,6 @@
 import { createWebSafeStyles } from '../../theme/webSafeStyles';
-import React, { useEffect } from "react";
-import { View, ScrollView, TouchableOpacity, Image, StyleSheet } from 'react-native';
+import { useEffect } from "react";
+import { View, ScrollView, TouchableOpacity, Image} from 'react-native';
 import Text from '../../components/AppText';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from "@react-navigation/native";
@@ -8,7 +8,6 @@ import {
   Shield,
   Package,
   AlertTriangle,
-  CheckCircle,
   XCircle,
   CreditCard,
   FileText,
@@ -16,8 +15,6 @@ import {
   ArrowLeft,
   Clock,
   Phone,
-  Mail,
-  ExternalLink,
 } from "lucide-react-native";
 const logo = require('../../assets/frankoIcon.png');
 

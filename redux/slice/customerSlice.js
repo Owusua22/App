@@ -222,6 +222,56 @@ export const updateCustomerPassword = createAsyncThunk(
   }
 );
 
+/* ─── Registration OTP ────────────────────────────────────────────────────────
+ * Mandatory OTP verification for every new registration (regular + guest).
+ * The Lambda-owned OTP service used for password reset is reused here so the
+ * OTP is a real SMS with server-side expiration, single-use codes, attempt
+ * limits and resend cooldowns — no frontend simulation. A dedicated
+ * /Users/Send-Registration-OTP + /Users/Verify-Registration-OTP pair is
+ * specified in docs/BACKEND_API_CHANGES.md; the thunk bodies below are the
+ * single place to swap once the backend ships them.
+ */
+export const sendRegistrationOtp = createAsyncThunk("customers/sendRegistrationOtp", async ({ msisdn }, { rejectWithValue }) => {
+  try {
+    if (!msisdn) return rejectWithValue("A Ghana mobile number is required.");
+    const response = await apiPost("/Payment/Send-MoMo-OTP", { msisdn });
+    const data = parseResponse(response.data);
+    if (!data?.success || !data?.otpToken) return rejectWithValue(data?.message || "Could not send the verification code. Please try again.");
+    return {
+      otpToken: data.otpToken,
+      resendCooldownSeconds: Number(data.resendCooldownSeconds) || 60,
+      message: data.message || "",
+    };
+  } catch (error) { return rejectWithValue(toErrorMessage(error, "Could not send the verification code.")); }
+});
+
+export const verifyRegistrationOtp = createAsyncThunk("customers/verifyRegistrationOtp", async ({ msisdn, code, otpToken, otpTokens }, { rejectWithValue }) => {
+  try {
+    if (!msisdn || !/^\d{6}$/.test(String(code || "")) || !otpToken) {
+      return rejectWithValue("A valid Ghana number, six-digit code, and token are required.");
+    }
+    const response = await apiPost("/Payment/Verify-MoMo-OTP", { msisdn, code: String(code), otpToken, otpTokens });
+    const data = parseResponse(response.data);
+    if (!data?.success || data?.verified !== true) {
+      return rejectWithValue({
+        message: data?.message || "The verification code is invalid or expired.",
+        expired: Boolean(data?.expired),
+        attemptsRemaining: data?.attemptsRemaining,
+        retryAfterSeconds: Number(data?.retryAfterSeconds) || 0,
+      });
+    }
+    return { verified: true, verifiedAt: data.verifiedAt || new Date().toISOString() };
+  } catch (error) {
+    const body = error?.response?.data;
+    return rejectWithValue({
+      message: toErrorMessage(error, "OTP verification failed."),
+      expired: Boolean(body?.expired),
+      attemptsRemaining: body?.attemptsRemaining,
+      retryAfterSeconds: Number(body?.retryAfterSeconds) || 0,
+    });
+  }
+});
+
 /* Forgot-password OTP: the API base URL/security header are configured by axiosInstance. */
 export const sendCustomerPasswordResetOtp = createAsyncThunk("customers/sendCustomerPasswordResetOtp", async ({ msisdn }, { rejectWithValue }) => {
   try {
@@ -277,6 +327,15 @@ const initialState = {
   error: null,
   isAuthenticated: false,
   isAuthChecked: false,
+  /* Registration OTP state (new mandatory registration flow). */
+  registrationOtp: {
+    sending: false,
+    verifying: false,
+    sendError: null,
+    verifyError: null,
+    lastSend: null,
+    lastVerify: null,
+  },
 };
 
 const customerSlice = createSlice({
@@ -295,6 +354,16 @@ const customerSlice = createSlice({
     clearSelectedCustomer: (state) => { state.selectedCustomer = null; },
     setAuthenticated: (state, action) => { state.isAuthenticated = action.payload; },
     clearError: (state) => { state.error = null; },
+    resetRegistrationOtp: (state) => {
+      state.registrationOtp = {
+        sending: false,
+        verifying: false,
+        sendError: null,
+        verifyError: null,
+        lastSend: null,
+        lastVerify: null,
+      };
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -325,6 +394,12 @@ const customerSlice = createSlice({
       .addCase(verifyCustomerPasswordResetOtp.pending, (s) => { s.loading = true; s.error = null; })
       .addCase(verifyCustomerPasswordResetOtp.fulfilled, (s) => { s.loading = false; })
       .addCase(verifyCustomerPasswordResetOtp.rejected, (s, a) => { s.loading = false; s.error = a.payload || a.error?.message; })
+      .addCase(sendRegistrationOtp.pending, (s) => { s.registrationOtp.sending = true; s.registrationOtp.sendError = null; s.registrationOtp.lastSend = null; })
+      .addCase(sendRegistrationOtp.fulfilled, (s, a) => { s.registrationOtp.sending = false; s.registrationOtp.lastSend = a.payload ?? null; })
+      .addCase(sendRegistrationOtp.rejected, (s, a) => { s.registrationOtp.sending = false; s.registrationOtp.sendError = a.payload || a.error?.message; })
+      .addCase(verifyRegistrationOtp.pending, (s) => { s.registrationOtp.verifying = true; s.registrationOtp.verifyError = null; s.registrationOtp.lastVerify = null; })
+      .addCase(verifyRegistrationOtp.fulfilled, (s, a) => { s.registrationOtp.verifying = false; s.registrationOtp.lastVerify = a.payload ?? null; })
+      .addCase(verifyRegistrationOtp.rejected, (s, a) => { s.registrationOtp.verifying = false; s.registrationOtp.verifyError = a.payload || a.error?.message; })
       .addCase(resetPassword.pending, (s) => { s.loading = true; s.error = null; })
       .addCase(resetPassword.fulfilled, (s) => { s.loading = false; })
       .addCase(resetPassword.rejected, (s, a) => { s.loading = false; s.error = a.payload || a.error?.message; })
@@ -339,7 +414,7 @@ const customerSlice = createSlice({
 
 export const {
   silentLogoutAction, setCurrentCustomer, updateSessionTokens, clearCustomers,
-  setCustomer, clearSelectedCustomer, setAuthenticated, clearError,
+  setCustomer, clearSelectedCustomer, setAuthenticated, clearError, resetRegistrationOtp,
 } = customerSlice.actions;
 
 export const selectCurrentCustomer = (state) => state.customer.currentCustomer;

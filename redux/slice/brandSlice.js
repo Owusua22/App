@@ -4,25 +4,40 @@ import api from "./axiosInstance"; // ✅ AWS-proxy axios instance
 // Real backend route
 const BRANDS_ENDPOINT = "/Brand/Get-Brand";
 
+// Shared in-flight request — fetchBrands always returns the full brand list
+// (the category filter happens in the UI), so overlapping dispatches share it.
+let brandsInFlight = null;
+
 // -------------------- FETCH BRANDS (via AWS proxy) --------------------
 export const fetchBrands = createAsyncThunk(
   "brand/fetchBrands",
   async (_, { rejectWithValue }) => {
-    try {
-      // ✅ Call Lambda root and pass the real endpoint
-      const { data } = await api.get("/", {
-        params: {
-          endpoint: BRANDS_ENDPOINT,
-          _fresh: Date.now(),
-        },
-      });
+    if (brandsInFlight) return brandsInFlight;
+      brandsInFlight = (async () => {
+      try {
+        // ✅ Call Lambda root and pass the real endpoint
+        const { data } = await api.get("/", {
+          params: {
+            endpoint: BRANDS_ENDPOINT,
+            _fresh: Date.now(),
+          },
+        });
 
-      return data;
-    } catch (error) {
-      return rejectWithValue(
-        error.response?.data || error.message || "Failed to fetch brands"
-      );
-    }
+        // Same unwrap convention as categorySlice — the UI expects an array.
+        let list = data;
+        for (let depth = 0; depth < 5 && list && !Array.isArray(list); depth += 1) {
+          list = list.data ?? list.brands ?? list.result ?? list.Items ?? null;
+        }
+        return Array.isArray(list) ? list : [];
+      } catch (error) {
+        return rejectWithValue(
+          error.response?.data || error.message || "Failed to fetch brands"
+        );
+      } finally {
+        brandsInFlight = null;
+      }
+    })();
+    return brandsInFlight;
   }
 );
 const brandSlice = createSlice({

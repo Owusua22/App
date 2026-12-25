@@ -3,25 +3,42 @@ import api from "./axiosInstance"; // ✅ AWS-proxy axios instance
 
 const CATEGORIES_ENDPOINT = "/Category/Category-Get";
 
+// Shared in-flight request: concurrent dispatches (normal idle fetch + the
+// screen's recovery path for a rehydrated stuck state) must never duplicate
+// the API call — both receive the same request.
+let categoriesInFlight = null;
+
 // -------------------- FETCH CATEGORIES (via AWS proxy) --------------------
 export const fetchCategories = createAsyncThunk(
   "categories/fetchCategories",
   async (_, { rejectWithValue }) => {
-    try {
-      // ✅ Call Lambda root "/" and forward the real backend endpoint
-      const { data } = await api.get("/", {
-        params: {
-          endpoint: CATEGORIES_ENDPOINT,
-          _fresh: Date.now(),
-        },
-      });
+    if (categoriesInFlight) return categoriesInFlight;
+      categoriesInFlight = (async () => {
+      try {
+        // ✅ Call Lambda root "/" and forward the real backend endpoint
+        const { data } = await api.get("/", {
+          params: {
+            endpoint: CATEGORIES_ENDPOINT,
+            _fresh: Date.now(),
+          },
+        });
 
-      return data;
-    } catch (error) {
-      return rejectWithValue(
-        error.response?.data || error.message || "Failed to fetch categories"
-      );
-    }
+        // The Lambda sometimes wraps payloads in extra layers; the screen needs
+        // a plain array no matter what arrives.
+        let list = data;
+        for (let depth = 0; depth < 5 && list && !Array.isArray(list); depth += 1) {
+          list = list.data ?? list.categories ?? list.result ?? list.Items ?? null;
+        }
+        return Array.isArray(list) ? list : [];
+      } catch (error) {
+        return rejectWithValue(
+          error.response?.data || error.message || "Failed to fetch categories"
+        );
+      } finally {
+        categoriesInFlight = null;
+      }
+    })();
+    return categoriesInFlight;
   }
 );
 

@@ -122,6 +122,8 @@ export const buildOrderDetails = ({
   paymentService,
   shipping = 0,
   serviceCharge = 0,
+  region = "",
+  geoCoordinates = "N/A",
 }) => {
   const ship = Number(shipping) || 0;
   const svc = Number(serviceCharge) || 0;
@@ -137,6 +139,11 @@ export const buildOrderDetails = ({
     customerAccountType: accountType || "Customer",
     paymentService,
     totalAmount,
+    // Delivery fee shown in the checkout UI must equal the amount submitted:
+    // the backend re-validates this against the order's region (see
+    // docs/BACKEND_API_CHANGES.md).
+    deliveryFee: ship,
+    deliveryRegion: region || "",
     recipientName,
     recipientContactNumber,
     orderNote: orderNote || "N/A",
@@ -150,7 +157,11 @@ export const buildOrderDetails = ({
     recipientName,
     recipientContactNumber,
     orderNote: orderNote || "N/A",
-    geoLocation: "N/A",
+    // Region is stored with the order so dispatch/fulfilment and backend
+    // delivery-fee validation use the same region the customer saw.
+    region: region || "",
+    deliveryFee: ship,
+    geoLocation: geoCoordinates || "N/A",
   };
 
   return { checkout, delivery };

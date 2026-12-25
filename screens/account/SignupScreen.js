@@ -12,8 +12,16 @@ import {
   updateCustomerPassword,
   sendCustomerPasswordResetOtp,
   verifyCustomerPasswordResetOtp,
+  sendRegistrationOtp,
+  verifyRegistrationOtp,
+  resetRegistrationOtp,
   resetPassword,
 } from "../../redux/slice/customerSlice";
+import {
+  normalizeGhanaLocalNumber,
+  normalizeGhanaMsisdn,
+  isValidGhanaNumber,
+} from "../../utils/phoneValidation";
 import "react-native-get-random-values";
 import { v4 as uuidv4 } from "uuid";
 
@@ -29,13 +37,6 @@ const PASSWORD_RULES = [
 ];
 const isStrongPassword = (password = "") => PASSWORD_RULES.every((rule) => rule.test(password));
 const normalizePhone = (value = "") => String(value).replace(/\D/g, "");
-const normalizeGhanaMsisdn = (raw = "") => {
-  let digits = normalizePhone(raw);
-  if (digits.startsWith("2330") && digits.length === 13) digits = `233${digits.slice(4)}`;
-  else if (digits.startsWith("0") && digits.length === 10) digits = `233${digits.slice(1)}`;
-  else if (digits.length === 9) digits = `233${digits}`;
-  return /^233[25]\d{8}$/.test(digits) ? digits : "";
-};
 const localPhoneFromMsisdn = (msisdn) => msisdn ? `0${msisdn.slice(3)}` : "";
 const messageFrom = (error, fallback) => typeof error === "string" ? error : error?.message || error?.ResponseMessage || fallback;
 const getResponseInfo = (data) => ({
@@ -189,6 +190,20 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
   const [loginData, setLoginData] = useState({ contactNumber: "", password: "" });
   const [guestData, setGuestData] = useState({ contactNumber: "" });
 
+  /* ── Mandatory OTP verification for registration & guest sign-up ──
+   * Every new account (regular or guest) must verify its phone number with a
+   * real SMS OTP before the account is created and the user can proceed. */
+  const [otpStep, setOtpStep] = useState("form"); // 'form' | 'otp'
+  const [otpKind, setOtpKind] = useState("signup"); // which form requested the OTP
+  const [otpCode, setOtpCode] = useState("");
+  const [otpError, setOtpError] = useState("");
+  const [otpNotice, setOtpNotice] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpToken, setOtpToken] = useState("");
+  const [otpTokens, setOtpTokens] = useState([]); // latest first, max 5 (delayed-SMS support)
+  const [otpPhone, setOtpPhone] = useState("");
+  const OTP_RESEND_FALLBACK_SECONDS = 60;
+
   const hideNotif = useCallback(() => setNotification((previous) => ({ ...previous, isVisible: false })), []);
   const showNotif = useCallback((message, type = "success") => {
     setNotification({ message: "", type, isVisible: false });
@@ -201,9 +216,10 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
     if (!visible) {
       hideNotif(); setAuthMode("login"); setRedirecting(false); setShowPasswordUpdate(false); setPendingCustomer(null); setShowForgotPassword(false); setForgotStep("phone"); setForgotPhone(""); setForgotCode(""); setForgotOtpToken(""); setForgotPasswordValue(""); setForgotConfirmPassword(""); setResendSeconds(0);
       setSuccessRedirect({ show: false, title: "", message: "" }); setSignupData({ customerAccountNumber: "", firstName: "", lastName: "", password: "", contactNumber: "", email: "", address: "", imagePath: "", accountType: "customer" }); setLoginData({ contactNumber: "", password: "" }); setGuestData({ contactNumber: "" });
+      setOtpStep("form"); setOtpKind("signup"); setOtpCode(""); setOtpError(""); setOtpNotice(""); setOtpBusy(false); setOtpToken(""); setOtpTokens([]); setOtpPhone("");
     } else setAuthMode(initialAuthMode === "signup" ? "signup" : "login");
   }, [visible, initialAuthMode, hideNotif]);
-  useEffect(() => { hideNotif(); setRedirecting(false); setSuccessRedirect({ show: false, title: "", message: "" }); if (authMode !== "login") setShowForgotPassword(false); }, [authMode, hideNotif]);
+  useEffect(() => { hideNotif(); setRedirecting(false); setSuccessRedirect({ show: false, title: "", message: "" }); if (authMode !== "login") setShowForgotPassword(false); if (otpStep === "otp") { setOtpStep("form"); setOtpCode(""); setOtpError(""); setOtpNotice(""); setOtpToken(""); setOtpTokens([]); setOtpPhone(""); } }, [authMode, hideNotif]);
   useEffect(() => { if (visible && authMode === "signup") setSignupData((previous) => ({ ...previous, customerAccountNumber: uuidv4() })); }, [visible, authMode]);
 
   const persistSession = async (customer, version = getSessionVersion()) => {
@@ -215,10 +231,9 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
   };
 
   const validateSignup = () => {
-    const phone = normalizePhone(signupData.contactNumber);
     if (!signupData.firstName.trim()) return showNotif("First name is required.", "error"), false;
     if (!signupData.lastName.trim()) return showNotif("Last name is required.", "error"), false;
-    if (phone.length !== 10) return showNotif("Contact number must be 10 digits.", "error"), false;
+    if (!isValidGhanaNumber(signupData.contactNumber)) return showNotif("Enter a valid Ghana mobile number (e.g. 024 123 4567).", "error"), false;
     if (!isStrongPassword(signupData.password)) return showNotif("Password does not meet requirements.", "error"), false;
     return true;
   };
@@ -229,24 +244,171 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
     return true;
   };
   const validateGuest = () => {
-    if (normalizePhone(guestData.contactNumber).length !== 10) return showNotif("Contact number must be 10 digits.", "error"), false;
+    if (!isValidGhanaNumber(guestData.contactNumber)) return showNotif("Enter a valid Ghana mobile number (e.g. 024 123 4567).", "error"), false;
     return true;
+  };
+
+  /* ── Mandatory OTP registration flow ─────────────────────────────────────
+   * Step 1  validate the form + phone number,
+   * Step 2  send a real SMS OTP to the number,
+   * Step 3  verify the OTP (single-use, expires, attempt-limited),
+   * Step 4  ONLY THEN create the account and sign the user in.
+   * The account is never created before verification — for regular and
+   * guest registrations alike. */
+
+  const resetOtpUi = () => {
+    setOtpStep("form"); setOtpCode(""); setOtpError(""); setOtpNotice("");
+    setOtpBusy(false); setOtpToken(""); setOtpTokens([]); setOtpPhone("");
+    dispatch(resetRegistrationOtp());
+  };
+
+  const startRegistrationOtp = async (kind) => {
+    const localPhone = normalizeGhanaLocalNumber(kind === "guest" ? guestData.contactNumber : signupData.contactNumber);
+    if (!localPhone) {
+      showNotif("Enter a valid Ghana mobile number (e.g. 024 123 4567).", "error");
+      return;
+    }
+    setOtpKind(kind);
+    setOtpBusy(true); setOtpError(""); setOtpNotice("");
+    try {
+      const result = await dispatch(sendRegistrationOtp({ msisdn: normalizeGhanaMsisdn(localPhone) })).unwrap();
+      const token = result?.otpToken || "";
+      if (token) {
+        setOtpTokens((previous) => [token, ...previous].slice(0, 5));
+        setOtpToken(token);
+      }
+      setOtpPhone(localPhone);
+      setOtpCode("");
+      setResendSeconds(Number(result?.resendCooldownSeconds) || OTP_RESEND_FALLBACK_SECONDS);
+      setOtpStep("otp");
+      
+    } catch (error) {
+      const retryAfter = Number(error?.retryAfterSeconds) || 0;
+      if (retryAfter > 0) setResendSeconds(retryAfter);
+      showNotif(messageFrom(error, "Could not send the verification code. Please try again."), "error");
+    } finally { setOtpBusy(false); }
+  };
+
+  const resendRegistrationOtp = async () => {
+    if (resendSeconds > 0 || otpBusy) return;
+    const msisdn = normalizeGhanaMsisdn(otpPhone);
+    if (!msisdn) { resetOtpUi(); return; }
+    setOtpBusy(true); setOtpError(""); setOtpNotice("");
+    try {
+      const result = await dispatch(sendRegistrationOtp({ msisdn })).unwrap();
+      const token = result?.otpToken || "";
+      if (token) {
+        setOtpTokens((previous) => [token, ...previous.filter((item) => item !== token)].slice(0, 5));
+        setOtpToken(token);
+      }
+      setOtpCode("");
+      setResendSeconds(Number(result?.resendCooldownSeconds) || OTP_RESEND_FALLBACK_SECONDS);
+      setOtpNotice(`A new code was sent to ${otpPhone}.`);
+    } catch (error) {
+      const retryAfter = Number(error?.retryAfterSeconds) || 0;
+      if (retryAfter > 0) setResendSeconds(retryAfter);
+      setOtpError(messageFrom(error, "Could not resend the code. Please try again shortly."));
+    } finally { setOtpBusy(false); }
+  };
+
+  const finishRegistrationWithSignIn = async (contactNumber, password, title, message) => {
+    setSuccessRedirect({ show: true, title, message });
+    try {
+      const signedIn = await dispatch(loginCustomer({ contactNumber, password })).unwrap();
+      if (!signedIn?.contactNumber) throw new Error("Could not retrieve account details.");
+      const complete = await persistSession(signedIn);
+      dispatch(setCurrentCustomer(complete));
+      onSuccess?.(complete);
+      setTimeout(() => { setSuccessRedirect({ show: false, title: "", message: "" }); handleClose(); }, 1100);
+    } catch {
+      // Account created and verified; a failed auto sign-in falls back to the form.
+      setLoginData({ contactNumber, password });
+      setTimeout(() => { setSuccessRedirect({ show: false, title: "", message: "" }); setAuthMode("login"); showNotif("Registration complete. Please sign in.", "success"); }, 1500);
+    } finally {
+      setLoading(false);
+      resetOtpUi();
+    }
+  };
+
+  const createAccountAfterVerification = async () => {
+    if (otpKind === "guest") {
+      const phone = normalizeGhanaLocalNumber(guestData.contactNumber);
+      const payload = { customerAccountNumber: uuidv4(), firstName: "Guest", lastName: phone.slice(-4), password: phone, contactNumber: phone, email: `guest${phone}@franko.com`, address: "Guest Address", imagePath: "", accountType: "customer", phoneVerified: true, verificationMethod: "otp" };
+      const result = await dispatch(createCustomer(payload)).unwrap();
+      const { code, message } = getResponseInfo(result);
+      if (code === "2") {
+        showNotif(`${message || "Number already registered."} Please sign in.`, "error");
+        setLoginData({ contactNumber: phone, password: phone });
+        resetOtpUi(); setAuthMode("login");
+        return;
+      }
+      if (code && code !== "1" && code !== "0") throw new Error(message || "Failed to create guest account.");
+      await finishRegistrationWithSignIn(phone, phone, "Guest account ready!", "Your number is verified — signing you in…");
+      return;
+    }
+
+    const payload = {
+      ...signupData,
+      customerAccountNumber: signupData.customerAccountNumber || uuidv4(),
+      firstName: signupData.firstName.trim(),
+      lastName: signupData.lastName.trim(),
+      contactNumber: normalizeGhanaLocalNumber(signupData.contactNumber),
+      email: signupData.email.trim(),
+      address: signupData.address.trim(),
+      imagePath: "",
+      accountType: "customer",
+      phoneVerified: true,
+      verificationMethod: "otp",
+    };
+    const result = await dispatch(createCustomer(payload)).unwrap();
+    const { code, message } = getResponseInfo(result);
+    if (code === "2") {
+      showNotif(`${message || "Account already exists."} Please sign in.`, "error");
+      setLoginData((previous) => ({ ...previous, contactNumber: payload.contactNumber }));
+      resetOtpUi(); setAuthMode("login");
+      return;
+    }
+    if (code && code !== "1" && code !== "0") throw new Error(message || "Registration failed.");
+    await finishRegistrationWithSignIn(payload.contactNumber, payload.password, "Account created!", "Your number is verified — signing you in…");
+  };
+
+  const confirmRegistrationOtp = async () => {
+    if (otpBusy) return;
+    const code = otpCode.trim();
+    if (!/^\d{6}$/.test(code)) return setOtpError("Enter the 6-digit code from the SMS we sent you.");
+    const msisdn = normalizeGhanaMsisdn(otpPhone);
+    const latestToken = otpTokens[0] || otpToken;
+    if (!msisdn || !latestToken) {
+      setOtpError("Your verification request has expired. Please request a new code.");
+      return;
+    }
+    setOtpBusy(true); setOtpError("");
+    try {
+      const result = await dispatch(verifyRegistrationOtp({ msisdn, code, otpToken: latestToken, otpTokens })).unwrap();
+      if (result?.verified !== true) throw new Error("The code could not be verified.");
+      setOtpNotice("Number verified! Creating your account…");
+      setLoading(true);
+      await createAccountAfterVerification();
+    } catch (error) {
+      const info = typeof error === "object" && error !== null ? error : {};
+      if (info.expired) {
+        setOtpTokens([]); setOtpToken(""); setOtpCode("");
+        setOtpError("This code has expired. Please request a new one and try again.");
+      } else {
+        let message = messageFrom(info.message ?? error, "The code is invalid. Check it and try again.");
+        const attempts = Number(info.attemptsRemaining);
+        if (Number.isFinite(attempts) && attempts >= 0) {
+          message += ` ${attempts} attempt${attempts === 1 ? "" : "s"} remaining.`;
+        }
+        setOtpError(message);
+        setOtpCode("");
+      }
+    } finally { setOtpBusy(false); setLoading(false); }
   };
 
   const handleSignup = async () => {
     if (!validateSignup()) return;
-    setLoading(true);
-    try {
-      const payload = { ...signupData, customerAccountNumber: signupData.customerAccountNumber || uuidv4(), firstName: signupData.firstName.trim(), lastName: signupData.lastName.trim(), contactNumber: normalizePhone(signupData.contactNumber), email: signupData.email.trim(), address: signupData.address.trim(), imagePath: "", accountType: "customer" };
-      const result = await dispatch(createCustomer(payload)).unwrap();
-      const { code, message } = getResponseInfo(result);
-      if (code === "2") { showNotif(`${message || "Account already exists."} Please sign in.`, "error"); setLoginData((previous) => ({ ...previous, contactNumber: payload.contactNumber })); setAuthMode("login"); return; }
-      if (code && code !== "1" && code !== "0") throw new Error(message || "Registration failed.");
-      setLoginData({ contactNumber: payload.contactNumber, password: payload.password });
-      setSuccessRedirect({ show: true, title: "Account created!", message: "Redirecting to sign in…" });
-      setTimeout(() => { setSuccessRedirect({ show: false, title: "", message: "" }); setAuthMode("login"); showNotif("Registration complete. Please sign in.", "success"); }, 1800);
-    } catch (error) { showNotif(messageFrom(error, "Registration failed."), "error"); }
-    finally { setLoading(false); }
+    await startRegistrationOtp("signup");
   };
 
   const handleLogin = async () => {
@@ -277,19 +439,9 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
 
   const handleGuest = async () => {
     if (!validateGuest()) return;
-    setLoading(true);
-    const phone = normalizePhone(guestData.contactNumber);
-    try {
-      const payload = { customerAccountNumber: uuidv4(), firstName: "Guest", lastName: phone.slice(-4), password: phone, contactNumber: phone, email: `guest${phone}@franko.com`, address: "Guest Address", imagePath: "", accountType: "customer" };
-      const result = await dispatch(createCustomer(payload)).unwrap();
-      const { code, message } = getResponseInfo(result);
-      if (code === "2") { showNotif(`${message || "Number already registered."} Please sign in.`, "error"); setLoginData({ contactNumber: phone, password: phone }); setAuthMode("login"); return; }
-      if (code && code !== "1" && code !== "0") throw new Error(message || "Failed to create guest account.");
-      setLoginData({ contactNumber: phone, password: phone });
-      setSuccessRedirect({ show: true, title: "Guest account ready!", message: "Redirecting to sign in…" });
-      setTimeout(() => { setSuccessRedirect({ show: false, title: "", message: "" }); setAuthMode("login"); showNotif("Guest account created. Please sign in.", "success"); }, 1700);
-    } catch (error) { showNotif(messageFrom(error, "Failed to create guest account."), "error"); }
-    finally { setLoading(false); }
+    // Guest registration can no longer bypass phone verification: the same
+    // SMS OTP flow gates guest account creation.
+    await startRegistrationOtp("guest");
   };
 
   const sendForgotCode = async () => {
@@ -351,8 +503,8 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
 
   const headings = {
     login: { title: showForgotPassword ? "Reset your password" : "Welcome back", sub: showForgotPassword ? "Verify your contact number to continue" : "Sign in to continue shopping" },
-    signup: { title: "Create account", sub: "Join Franko Trading today" },
-    guest: { title: "Quick checkout", sub: "Continue as a guest" },
+    signup: { title: otpStep === "otp" ? "Verify your number" : "Create account", sub: otpStep === "otp" ? "One quick check before your account is created" : "Join Franko Trading today" },
+    guest: { title: otpStep === "otp" ? "Verify your number" : "Quick checkout", sub: otpStep === "otp" ? "One quick check before your account is created" : "Continue as a guest" },
   };
   const tabs = [{ key: "login", label: "Sign In", icon: "👤" }, { key: "signup", label: "Register", icon: "＋" }, { key: "guest", label: "Guest", icon: "🤝" }];
 
@@ -377,6 +529,25 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
     </>}
   </View>;
 
+  const renderOtpPanel = (kind) => <View style={styles.form}>
+    <Text style={styles.resetHeading}>Verify your number</Text>
+    <Text style={styles.resetDescription}>Enter the 6-digit code sent via SMS to {otpPhone}. {kind === "guest" ? "Your guest account" : "Your account"} is created only after this check.</Text>
+    {otpNotice ? <View style={styles.otpNoticeBox}><Text style={styles.otpNoticeText}>{otpNotice}</Text></View> : null}
+    {otpError ? <Text style={styles.errorBox}>{otpError}</Text> : null}
+    <Field icon="🔐" label="6-digit verification code" placeholder="Enter code" name="otpCode" value={otpCode} onChangeText={(_, value) => setOtpCode(normalizePhone(value).slice(0, 6))} keyboardType="number-pad" />
+    <TouchableOpacity style={[styles.primaryButton, otpBusy && styles.disabledButton]} onPress={confirmRegistrationOtp} disabled={otpBusy}>
+      {otpBusy ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}
+      <Text style={styles.primaryButtonText}>{otpBusy ? "Verifying…" : kind === "guest" ? "Verify & Continue →" : "Verify & Create Account →"}</Text>
+    </TouchableOpacity>
+    <View style={styles.resendRow}>
+      <Text style={styles.subtleText}>Didn’t receive a code?</Text>
+      <TouchableOpacity onPress={resendRegistrationOtp} disabled={otpBusy || resendSeconds > 0}>
+        <Text style={[styles.linkText, (otpBusy || resendSeconds > 0) && styles.disabledLink]}>{resendSeconds > 0 ? `Resend in ${resendSeconds}s` : "Resend code"}</Text>
+      </TouchableOpacity>
+    </View>
+    <TouchableOpacity style={styles.backLink} onPress={() => { if (!otpBusy) resetOtpUi(); }} accessibilityRole="button"><Text style={styles.linkText}>‹ Edit phone number</Text></TouchableOpacity>
+  </View>;
+
   const renderContent = () => {
     if (authMode === "login" && showForgotPassword) return renderForgotPassword();
     if (authMode === "login") return <View style={styles.form}>
@@ -388,21 +559,26 @@ const SignupScreen = ({ visible = false, onClose = () => {}, onSuccess = () => {
       <TouchableOpacity style={[styles.primaryButton, (loading || redirecting) && styles.disabledButton]} onPress={handleLogin} disabled={loading || redirecting}>{loading ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}<Text style={styles.primaryButtonText}>{loading ? "Signing in…" : "Sign In →"}</Text></TouchableOpacity>
       <View style={styles.links}><Text style={styles.subtleText}>Don’t have an account? </Text><TouchableOpacity onPress={() => setAuthMode("signup")}><Text style={styles.linkText}>Register</Text></TouchableOpacity><Text style={styles.dot}> · </Text><TouchableOpacity onPress={() => setAuthMode("guest")}><Text style={styles.linkText}>Guest</Text></TouchableOpacity></View>
     </View>;
-    if (authMode === "signup") return <View style={styles.form}>
+    if (authMode === "signup") {
+      if (otpStep === "otp") return renderOtpPanel("signup");
+      return <View style={styles.form}>
       <SuccessBanner title={successRedirect.title} message={successRedirect.message} visible={successRedirect.show} />
       <View style={styles.row}><Field icon="👤" label="First Name" placeholder="First name" name="firstName" value={signupData.firstName} onChangeText={onSignup} style={styles.half} /><Field icon="👤" label="Last Name" placeholder="Last name" name="lastName" value={signupData.lastName} onChangeText={onSignup} style={styles.half} /></View>
-      <Field icon="📱" label="Phone Number" placeholder="10-digit number" name="contactNumber" value={signupData.contactNumber} onChangeText={onSignup} keyboardType="phone-pad" />
+      <Field icon="📱" label="Phone Number" placeholder="e.g. 024 123 4567" name="contactNumber" value={signupData.contactNumber} onChangeText={onSignup} keyboardType="phone-pad" />
       <Field icon="📧" label="Email (optional)" placeholder="your@email.com" name="email" value={signupData.email} onChangeText={onSignup} keyboardType="email-address" />
       <Field icon="🏠" label="Address" placeholder="Your address" name="address" value={signupData.address} onChangeText={onSignup} />
       <Field icon="🔒" label="Password" placeholder="Create a strong password" name="password" value={signupData.password} onChangeText={onSignup} isPassword />
       <StrengthMeter password={signupData.password} />
-      <TouchableOpacity style={[styles.primaryButton, (loading || successRedirect.show) && styles.disabledButton]} onPress={handleSignup} disabled={loading || successRedirect.show}>{loading ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}<Text style={styles.primaryButtonText}>{loading ? "Creating…" : "Create Account →"}</Text></TouchableOpacity>
+      <TouchableOpacity style={[styles.primaryButton, (loading || successRedirect.show) && styles.disabledButton]} onPress={handleSignup} disabled={loading || successRedirect.show}>{loading || otpBusy ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}<Text style={styles.primaryButtonText}>{otpBusy ? "Sending code…" : "Continue →"}</Text></TouchableOpacity>
+    
       <View style={styles.links}><Text style={styles.subtleText}>Already have an account? </Text><TouchableOpacity onPress={() => setAuthMode("login")}><Text style={styles.linkText}>Sign in</Text></TouchableOpacity></View>
     </View>;
+    }
+    if (otpStep === "otp") return renderOtpPanel("guest");
     return <View style={styles.form}>
-      <View style={styles.guestBox}><Text style={styles.guestTitle}>Quick Guest Access</Text><Text style={styles.guestDescription}>Enter your phone number to create a temporary account, then sign in to continue.</Text></View>
-      <Field icon="📱" label="Phone Number" placeholder="Enter 10-digit number" name="contactNumber" value={guestData.contactNumber} onChangeText={onGuest} keyboardType="phone-pad" />
-      <TouchableOpacity style={[styles.primaryButton, loading && styles.disabledButton]} onPress={handleGuest} disabled={loading}>{loading ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}<Text style={styles.primaryButtonText}>{loading ? "Setting up…" : "Create Guest Account →"}</Text></TouchableOpacity>
+     
+      <Field icon="📱" label="Phone Number" placeholder="e.g. 024 123 4567" name="contactNumber" value={guestData.contactNumber} onChangeText={onGuest} keyboardType="phone-pad" />
+      <TouchableOpacity style={[styles.primaryButton, loading && styles.disabledButton]} onPress={handleGuest} disabled={loading || otpBusy}>{loading || otpBusy ? <ActivityIndicator color="#fff" style={styles.spinner} /> : null}<Text style={styles.primaryButtonText}>{otpBusy ? "Sending code…" : "Continue →"}</Text></TouchableOpacity>
       <View style={styles.links}><TouchableOpacity onPress={() => setAuthMode("signup")}><Text style={styles.linkText}>Register instead</Text></TouchableOpacity><Text style={styles.dot}> · </Text><TouchableOpacity onPress={() => setAuthMode("login")}><Text style={styles.linkText}>Sign in</Text></TouchableOpacity></View>
     </View>;
   };
@@ -444,6 +620,7 @@ const styles = StyleSheet.create({
   primaryButton: { minHeight: 48, borderRadius: 9, marginTop: 4, marginBottom: 15, backgroundColor: COLORS.green, alignItems: "center", justifyContent: "center", flexDirection: "row", paddingHorizontal: 12, elevation: 3 }, disabledButton: { opacity: 0.62 }, buttonSpinner: { marginRight: 8 }, primaryButtonText: { color: "#FFFFFF", fontWeight: "800", fontSize: 14 },
   links: { flexDirection: "row", justifyContent: "center", alignItems: "center", flexWrap: "wrap" }, subtleText: { color: COLORS.muted, fontSize: 12 }, linkText: { color: COLORS.green, fontWeight: "800", fontSize: 12 }, dot: { color: "#9CA3AF" }, forgotLinkRow: { alignSelf: "flex-end", paddingVertical: 4, marginTop: -7, marginBottom: 8 }, disabledLink: { color: "#9CA3AF" }, resendRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", marginTop: 1, gap: 6 }, resetHeading: { color: COLORS.ink, fontSize: 19, fontWeight: "900", marginTop: 3 }, resetDescription: { color: COLORS.muted, fontSize: 13, lineHeight: 19, marginTop: 3, marginBottom: 10 }, backLink: { alignSelf: "flex-start", paddingVertical: 5 },
   successBanner: { borderRadius: 9, backgroundColor: "#EEF7EF", borderColor: "#BCDCC5", borderWidth: 1, padding: 12, flexDirection: "row", alignItems: "center", marginBottom: 12 }, successIcon: { color: COLORS.green, fontWeight: "900", fontSize: 18, marginRight: 10 }, successBody: { flex: 1 }, successTitle: { color: COLORS.green, fontSize: 13, fontWeight: "900" }, successMessage: { color: COLORS.green, fontSize: 11, marginTop: 3 }, warnBanner: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFFBEB", borderColor: "#FDE68A", borderWidth: 1, borderRadius: 9, padding: 12, marginBottom: 12 }, warnIcon: { marginRight: 10, color: "#B45309" }, warnBody: { flex: 1 }, warnTitle: { color: "#92400E", fontWeight: "800", fontSize: 12 }, warnSub: { color: "#B45309", fontSize: 11, marginTop: 3 }, guestBox: { backgroundColor: "#EEF7EF", borderColor: "#D5E6DB", borderWidth: 1, borderRadius: 9, padding: 14, marginBottom: 14 }, guestTitle: { fontSize: 13, fontWeight: "800", color: COLORS.green }, guestDescription: { fontSize: 12, color: COLORS.muted, lineHeight: 17, marginTop: 4 },
+  otpNoticeBox: { backgroundColor: "#EEF7EF", borderColor: "#BCDCC5", borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 10 }, otpNoticeText: { color: COLORS.green, fontSize: 12, lineHeight: 17 }, otpHintText: { color: COLORS.muted, fontSize: 11, lineHeight: 15, textAlign: "center", marginTop: -8, marginBottom: 12 },
   passwordOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,.7)", justifyContent: "center", alignItems: "center", padding: 18 }, passwordCard: { backgroundColor: "#FFFFFF", borderRadius: 16, width: "100%", maxWidth: 430, maxHeight: height * 0.9, overflow: "hidden" }, passwordStrip: { height: 4, backgroundColor: COLORS.green }, passwordScroll: { flexGrow: 1 }, passwordHeader: { alignItems: "center", padding: 22 }, passwordLock: { fontSize: 30, marginBottom: 8 }, passwordTitle: { color: COLORS.ink, fontSize: 19, fontWeight: "900", textAlign: "center" }, passwordDesc: { color: COLORS.muted, fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 6 }, passwordBody: { paddingHorizontal: 20, paddingBottom: 22 }, customerBadge: { padding: 12, borderRadius: 8, backgroundColor: "#F4F8F4", marginBottom: 12 }, customerBadgeName: { color: COLORS.ink, fontSize: 13, fontWeight: "800" }, customerBadgePhone: { color: COLORS.muted, fontSize: 12, marginTop: 2 }, errorBox: { color: COLORS.red, backgroundColor: "#FFF1F1", borderWidth: 1, borderColor: "#F5C6C6", borderRadius: 8, padding: 10, marginBottom: 10, fontSize: 12 }, doneBox: { alignItems: "center", padding: 32 }, doneIcon: { fontSize: 34, color: COLORS.green, fontWeight: "900" }, doneText: { color: COLORS.ink, fontSize: 16, fontWeight: "900", marginTop: 10 }, doneSub: { color: COLORS.muted, fontSize: 12, marginTop: 5 }, cancelButton: { alignItems: "center", padding: 10 }, cancelText: { color: COLORS.muted, fontSize: 13, fontWeight: "700" },
 });
 

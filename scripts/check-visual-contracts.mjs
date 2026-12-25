@@ -51,7 +51,7 @@ const checkout = read('screens/orders/CheckoutScreen.js');
 for (const section of ['Delivery Details', 'Order Summary', 'Payment Method', 'renderForm()', 'renderPaymentModal()', 'renderOtpModal()', 'renderApprovalModal()', 'Place Order']) {
   assert.ok(checkout.includes(section), `Checkout is missing ${section}`);
 }
-for (const operation of ['validateCart', 'checkOutOrder', 'paymentOutcome', 'sendMoMoOtp', 'verifyMoMoOtp', 'POLL_WINDOW_MS = 120000', 'PaymentHelpScreen']) {
+for (const operation of ['validateCart', 'dispatchPaidOrder', 'paymentOutcome', 'sendMoMoOtp', 'verifyMoMoOtp', 'POLL_WINDOW_MS = 60000', 'PaymentHelpScreen', 'Use My Current Location', 'FREE DELIVERY']) {
   assert.ok(checkout.toLowerCase().includes(operation.toLowerCase()), `Checkout is missing ${operation}`);
 }
 const paymentHelp = read('screens/orders/PaymentHelpScreen.js');

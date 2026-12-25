@@ -2,6 +2,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { persistStore, persistReducer } from 'redux-persist';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { combineReducers } from 'redux';
+import resetTransientStatus from '../utils/persistTransforms';
 import productReducer from './slice/productSlice';
 import brandReducer from './slice/brandSlice';
 import categoryReducer from './slice/categorySlice';
@@ -20,6 +21,9 @@ const persistConfig = {
   key: 'root',
   storage: AsyncStorage,
   whitelist: ['cart', 'products', 'advertisment', 'categories', 'brands'], // Persist these reducers
+  // Never rehydrate transient async flags (status 'loading'/error) — a request
+  // interrupted by an app close would otherwise freeze catalog screens forever.
+  transforms: [resetTransientStatus],
 };
 
 const rootReducer = combineReducers({

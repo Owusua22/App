@@ -448,6 +448,13 @@ const isFreeDelivery = (deliveryFee) => {
   return deliveryFee === "Free delivery";
 };
 
+/**
+ * Named export of the region/town list so GPS-based delivery (CheckoutScreen)
+ * can match a BigDataCloud-detected place to a town in the customer's region
+ * without duplicating the data.
+ */
+export const GHANA_LOCATION_REGIONS = locations;
+
 // Utility function to format delivery fee for display
 const formatDeliveryFee = (deliveryFee) => {
   if (deliveryFee === "Free delivery") {

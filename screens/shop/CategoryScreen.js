@@ -21,12 +21,16 @@ const CategoryScreen = () => {
   const { brands } = useSelector((state) => state.brands);
   const [selectedCategoryId, setSelectedCategoryId] = useState(null);
 
+  // Older app versions could persist a stuck `status: "loading"` (app closed
+  // mid-request). Treat a non-array as empty so rendering always stays safe.
+  const rawCategories = Array.isArray(categories) ? categories : [];
+
   // Memoize filtered categories to avoid recalculation on every render
   const filteredCategories = useMemo(() => {
-    return categories.filter(
+    return rawCategories.filter(
       (category) => category.categoryName.toLowerCase() !== 'products out of stock'
     );
-  }, [categories]);
+  }, [rawCategories]);
 
   // Memoize selected category name
   const selectedCategoryName = useMemo(() => {
@@ -39,12 +43,14 @@ const CategoryScreen = () => {
     return brands.filter((brand) => brand.categoryId === selectedCategoryId);
   }, [brands, selectedCategoryId]);
 
-  // Fetch categories only once on mount
+  // Fetch categories when idle — and self-heal a rehydrated stuck 'loading'
+  // state (older versions could persist it when the app closed mid-request).
+  // The thunk shares one in-flight request, so this never duplicates the call.
   useEffect(() => {
-    if (status === 'idle') {
+    if (status === 'idle' || (status === 'loading' && rawCategories.length === 0)) {
       dispatch(fetchCategories());
     }
-  }, [dispatch, status]);
+  }, [dispatch, status, rawCategories]);
 
   // Auto-select first category when categories load
   useEffect(() => {
@@ -113,7 +119,14 @@ const CategoryScreen = () => {
   if (status === 'failed') {
     return (
       <View style={styles.centered}>
-        <Text style={styles.errorText}>{error}</Text>
+        <Text style={styles.errorText}>{error || 'Could not load categories.'}</Text>
+        <TouchableOpacity
+          style={styles.retryButton}
+          onPress={() => dispatch(fetchCategories())}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.retryButtonText}>Try again</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -296,6 +309,18 @@ const styles = StyleSheet.create({
     color: '#DC2626',
     textAlign: 'center',
     fontWeight: '500',
+  },
+  retryButton: {
+    marginTop: 16,
+    backgroundColor: '#22C55E',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+  },
+  retryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '600',
   },
   emptyStateContainer: {
     flex: 1,

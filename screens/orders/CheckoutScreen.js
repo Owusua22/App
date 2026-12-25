@@ -22,13 +22,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import LocationsModal from '../../components/Locations';
+import LocationsModal, { GHANA_LOCATION_REGIONS } from '../../components/Locations';
+import { Picker } from '@react-native-picker/picker';
 import {
   FRIENDLY_PRICE_UPDATE_MSG,
-  checkOutOrder,
   saveAddressDetails,
   saveCheckoutDetails,
-  updateOrderDelivery,
   validateCart,
 } from '../../redux/slice/orderSlice';
 import { clearCart, getCartById } from '../../redux/slice/cartSlice';
@@ -41,6 +40,23 @@ import {
   validateAccount,
   verifyMoMoOtp,
 } from '../../redux/slice/paymentSlice';
+import {
+  recordPaymentIntent,
+  clearPendingPaidOrder,
+  dispatchPaidOrder,
+} from '../../utils/paymentDispatch';
+import {
+  canonicalRegion,
+  getRegionDeliveryRules,
+  cashOnDeliveryAllowed as regionAllowsCash,
+  applyRegionRulesToFee,
+  GHANA_REGIONS,
+} from '../../utils/ghanaRegions';
+import {
+  detectCurrentLocation,
+  describeDetectedPlace,
+  GEO_ERROR_REASONS,
+} from '../../utils/geoLocation';
 import {
   assertOrderAccepted,
   assertOrderDetails,
@@ -241,6 +257,56 @@ const feeFromLocation = (location) => {
   };
 };
 
+/**
+ * Cash-on-Delivery availability for a delivery selection: explicit region
+ * rules win (Greater Accra → yes, Ashanti → no); otherwise the existing
+ * fee-based rule (free delivery or a confirmed positive fee).
+ */
+const cashAvailableForDelivery = (deliveryValue) => {
+  const fee = Number(deliveryValue?.fee) || 0;
+  const feeDisplay = String(deliveryValue?.feeDisplay || '').toLowerCase();
+  const isFree = fee === 0 && feeDisplay.includes('free');
+  const isNa = fee === 0 && (!feeDisplay || feeDisplay === 'n/a');
+  const existingRule = isFree || (fee > 0 && !isNa);
+  return regionAllowsCash(deliveryValue?.region, existingRule);
+};
+
+/**
+ * Finds the town in the delivery-location list matching a GPS-detected place
+ * (city/locality) within a Ghana region. Exact match first, then relaxed
+ * containment so "Kumasi" matches "Kumasi". Returns null when nothing fits.
+ */
+const matchTownForPlace = (region, ...places) => {
+  const normalizedRegion = canonicalRegion(region);
+  if (!normalizedRegion) return null;
+  const regionBlock = GHANA_LOCATION_REGIONS.find(
+    (entry) => canonicalRegion(entry.region) === normalizedRegion
+  );
+  if (!regionBlock?.towns?.length) return null;
+  const candidates = places
+    .map((place) => String(place || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!candidates.length) return null;
+  const towns = regionBlock.towns;
+  for (const candidate of candidates) {
+    const exact = towns.find(
+      (town) => String(town.name || '').trim().toLowerCase() === candidate
+    );
+    if (exact) return { town: exact, region: regionBlock.region };
+  }
+  for (const candidate of candidates) {
+    if (candidate.length < 4) continue; // avoid false positives on short names
+    const relaxed = towns.find((town) => {
+      const townName = String(town.name || '').trim().toLowerCase();
+      return townName.length > candidate.length
+        ? townName.includes(candidate)
+        : candidate.includes(townName);
+    });
+    if (relaxed) return { town: relaxed, region: regionBlock.region };
+  }
+  return null;
+};
+
 /* ------------------------------------------------------------------ */
 /* Presentational components (module level so they never remount)      */
 /* ------------------------------------------------------------------ */
@@ -336,10 +402,15 @@ const CheckoutScreen = ({ navigation }) => {
   const [phone, setPhone] = useState('');
   const [differentRecipient, setDifferentRecipient] = useState(false);
   const [note, setNote] = useState('');
-  const [delivery, setDelivery] = useState({ address: '', fee: 0, feeDisplay: '' });
+  const [delivery, setDelivery] = useState({ address: '', fee: 0, feeDisplay: '', region: '', regionSource: '' });
   const [showManualAddress, setShowManualAddress] = useState(false);
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [locationModalVisible, setLocationModalVisible] = useState(false);
+
+  // "Use My Current Location" state.
+  const [locating, setLocating] = useState(false);
+  const [locationNotice, setLocationNotice] = useState(null); // { tone: 'ok'|'error', text }
+  const [detectedPlace, setDetectedPlace] = useState(null);
   const [method, setMethod] = useState('');
   const [error, setError] = useState('');
   const [validationAlert, setValidationAlert] = useState(null);
@@ -403,10 +474,16 @@ const CheckoutScreen = ({ navigation }) => {
     () => Math.min(20, (subtotal + shipping) * 0.01),
     [subtotal, shipping]
   );
+  const regionRules = useMemo(
+    () => getRegionDeliveryRules(delivery?.region),
+    [delivery?.region]
+  );
   const freeDelivery =
-    Number(delivery?.fee) === 0 &&
-    String(delivery?.feeDisplay || '').toLowerCase().includes('free');
+    regionRules.freeDelivery === true ||
+    (Number(delivery?.fee) === 0 &&
+      String(delivery?.feeDisplay || '').toLowerCase().includes('free'));
   const naDelivery =
+    regionRules.freeDelivery !== true &&
     Number(delivery?.fee) === 0 &&
     (!delivery?.feeDisplay || String(delivery.feeDisplay).toLowerCase() === 'n/a');
   const displayTotal =
@@ -723,14 +800,18 @@ const CheckoutScreen = ({ navigation }) => {
   };
 
   const handleLocationSelect = async (location) => {
-    const { fee, feeDisplay } = feeFromLocation(location);
+    const regionName = canonicalRegion(location?.region || '');
+    // Region rules override the town list: Greater Accra and Ashanti are
+    // always free delivery; other regions keep the town's configured fee.
+    const { fee, feeDisplay } = applyRegionRulesToFee(regionName, feeFromLocation(location));
     const townName = location?.town?.name || '';
-    const regionName = location?.region || '';
     const nextDelivery = {
-      address: townName ? `${townName}, ${regionName}` : '',
+      address: townName ? `${townName}${regionName ? `, ${regionName}` : ''}` : '',
       fee,
       feeDisplay,
       isManual: false,
+      region: regionName,
+      regionSource: location?.detected ? 'gps' : regionName ? 'list' : '',
     };
     setSelectedLocation(location);
     setDelivery(nextDelivery);
@@ -743,15 +824,131 @@ const CheckoutScreen = ({ navigation }) => {
     } catch {
       // Address remains selected in screen state
     }
-    if (method === 'Cash on Delivery' && !feeDisplay.toLowerCase().includes('free') && fee <= 0) {
+    if (method === 'Cash on Delivery' && !cashAvailableForDelivery(nextDelivery)) {
       setMethod('');
     }
   };
 
   const handleAddressChange = (value) => {
     setSelectedLocation(null);
-    setDelivery({ address: value, fee: 0, feeDisplay: value.trim() ? 'N/A' : '', isManual: true });
-    if (method === 'Cash on Delivery') setMethod('');
+    setDelivery((previous) => ({
+      address: value,
+      fee: 0,
+      feeDisplay: value.trim() ? 'N/A' : '',
+      isManual: true,
+      region: previous?.region || '',
+      regionSource: previous?.region ? (previous.regionSource === 'gps' ? 'gps' : 'manual') : '',
+    }));
+    if (method === 'Cash on Delivery') {
+      const draft = {
+        fee: 0,
+        feeDisplay: value.trim() ? 'N/A' : '',
+        region: delivery?.region || '',
+      };
+      if (!cashAvailableForDelivery(draft)) setMethod('');
+    }
+  };
+
+  /** Manual region selection for typed addresses (region drives fee + payments). */
+  const handleManualRegionChange = (regionValue) => {
+    const region = canonicalRegion(regionValue);
+    setSelectedLocation(null);
+    setDelivery((previous) => {
+      const { fee, feeDisplay } = applyRegionRulesToFee(region, {
+        fee: 0,
+        feeDisplay: String(previous?.address || '').trim() ? 'N/A' : '',
+      });
+      return {
+        ...previous,
+        region,
+        regionSource: region ? 'manual' : '',
+        fee,
+        feeDisplay,
+      };
+    });
+    if (method === 'Cash on Delivery') {
+      const draft = {
+        fee: Number(delivery?.fee) || 0,
+        feeDisplay: String(delivery?.feeDisplay || ''),
+        region,
+      };
+      if (!cashAvailableForDelivery(draft)) setMethod('');
+    }
+  };
+
+  /* ── "Use My Current Location": GPS + BigDataCloud reverse geocoding ── */
+  const handleUseCurrentLocation = async () => {
+    if (locating || busy) return;
+    Keyboard.dismiss();
+    setLocating(true);
+    setLocationNotice(null);
+    try {
+      const place = await detectCurrentLocation();
+      setDetectedPlace(place);
+      const region = place.region;
+      if (!region) {
+        setLocationNotice({
+          tone: 'error',
+          text: 'We could not identify your Ghana region from this location. Please pick your town from the list or type your address.',
+        });
+        return;
+      }
+      const matched = matchTownForPlace(region, place.city, place.locality);
+      if (matched) {
+        await handleLocationSelect({ ...matched, detected: true });
+        setLocationNotice({
+          tone: 'ok',
+          text: `Detected ${describeDetectedPlace(place)}. Please review the details below — you can change them before placing your order.`,
+        });
+        return;
+      }
+      // No exact town match: populate from the detected place + region rules.
+      const placeName = place.city || place.locality || place.principalSubdivision || '';
+      const { fee, feeDisplay } = applyRegionRulesToFee(region, { fee: 0, feeDisplay: '' });
+      const nextDelivery = {
+        address: placeName ? `${placeName}, ${region}` : region,
+        fee,
+        feeDisplay,
+        isManual: false,
+        region,
+        regionSource: 'gps',
+      };
+      const locationRecord = {
+        town: { name: placeName || region, delivery_fee: feeDisplay === 'Free delivery' ? 'Free delivery' : fee },
+        region,
+        deliveryFee: feeDisplay === 'Free delivery' ? 'Free delivery' : fee,
+        isFree: feeDisplay === 'Free delivery',
+        detected: true,
+      };
+      setSelectedLocation(locationRecord);
+      setDelivery(nextDelivery);
+      setShowManualAddress(false);
+      setError('');
+      try {
+        await AsyncStorage.setItem('selectedLocation', JSON.stringify(locationRecord));
+        await persistDelivery(nextDelivery);
+      } catch {
+        // Delivery details remain in screen state
+      }
+      if (method === 'Cash on Delivery' && !cashAvailableForDelivery(nextDelivery)) {
+        setMethod('');
+      }
+      setLocationNotice({
+        tone: 'ok',
+        text: `Detected ${describeDetectedPlace(place)}. Please review the details below — you can change them before placing your order.`,
+      });
+    } catch (error) {
+      setLocationNotice({
+        tone: 'error',
+        text: error?.message || 'Could not detect your location. Please choose your town from the list or type your address.',
+      });
+      if (error?.reason === GEO_ERROR_REASONS.PERMISSION_DENIED) {
+        // Permission denied → manual selection path stays open.
+        setLocationModalVisible(true);
+      }
+    } finally {
+      setLocating(false);
+    }
   };
 
   const saveManualAddress = () => {
@@ -783,6 +980,11 @@ const CheckoutScreen = ({ navigation }) => {
     finished.current = true;
     clearTimeout(pollTimerRef.current);
     pollTimerRef.current = null;
+    // The order was abandoned: drop any pending paid-order intent so startup
+    // recovery does not dispatch it later.
+    if (currentRef.current?.orderId) {
+      await clearPendingPaidOrder(currentRef.current.orderId).catch(() => {});
+    }
     await removeDraft();
     if (!active.current) return;
     navigation.reset({
@@ -803,26 +1005,48 @@ const CheckoutScreen = ({ navigation }) => {
     setStage('posting');
     setError('');
     try {
-      assertOrderDetails(current.checkout, current.address);
-      if (paid) await validateCartBeforeCheckout(current.checkout.Cartid);
-      const result = await dispatch(checkOutOrder(current.checkout)).unwrap();
-      assertOrderAccepted(result);
-      current.created = true;
-      const deliveryResult = await dispatch(updateOrderDelivery(current.address)).unwrap();
-      assertOrderAccepted(deliveryResult);
+      // Single dispatch pipeline (utils/paymentDispatch.js): trusted gateway
+      // verification for paid orders → cart validation → order creation →
+      // delivery update, with retries, idempotency and failure logging.
+      const result = await dispatchPaidOrder({
+        dispatch,
+        orderId: current.orderId,
+        checkout: current.checkout,
+        address: current.address,
+        verifyPayment: Boolean(paid) && !current.gatewayVerified,
+        cleanup: async () => {
+          await dispatch(clearCart()).unwrap().catch(() => {});
+          await AsyncStorage.multiRemove([
+            'cart',
+            'cartId',
+            'cartDetails',
+            'checkoutDetails',
+            'orderAddressDetails',
+            'orderDeliveryDetails',
+            'pendingOrderId',
+          ]).catch(() => {});
+        },
+      });
+
+      // The gateway did not confirm this payment — never dispatch the order.
+      if (!result?.dispatched) {
+        current.posting = false;
+        if (result?.outcome === 'failed') {
+          await cancel(getApiResponseMessage(result.response) || 'Payment declined.');
+          return;
+        }
+        if (!active.current || finished.current) return;
+        if (Date.now() < pollDeadlineRef.current) {
+          setStage('pending');
+          poll(current, POLL_INTERVAL_MS);
+        } else {
+          openPaymentHelp(current);
+        }
+        return;
+      }
 
       if (!active.current || finished.current) return;
       finished.current = true;
-      await dispatch(clearCart()).unwrap().catch(() => {});
-      await AsyncStorage.multiRemove([
-        'cart',
-        'cartId',
-        'cartDetails',
-        'checkoutDetails',
-        'orderAddressDetails',
-        'orderDeliveryDetails',
-        'pendingOrderId',
-      ]).catch(() => {});
       const destination = completedOrderRoute({
         orderId: current.orderId,
         paid,
@@ -887,6 +1111,9 @@ const CheckoutScreen = ({ navigation }) => {
         if (finished.current || !active.current) return;
         const result = paymentOutcome(response);
         if (result === 'success') {
+          // The trusted gateway status check already confirmed payment here;
+          // dispatch can skip the redundant re-verification call.
+          current.gatewayVerified = true;
           await postOrder(current, true);
           return;
         }
@@ -1211,6 +1438,10 @@ const CheckoutScreen = ({ navigation }) => {
     setError('');
     const orderCode = generateOrderCode(false);
     const orderDate = new Date().toISOString();
+    const geoCoordinates =
+      delivery?.regionSource === 'gps' && detectedPlace
+        ? `${detectedPlace.latitude},${detectedPlace.longitude}`
+        : 'N/A';
     const { checkout, delivery: addressDetails } = buildOrderDetails({
       cartId: resolvedCartId,
       customerId,
@@ -1227,6 +1458,8 @@ const CheckoutScreen = ({ navigation }) => {
       orderDate,
       address,
       paymentService: method === 'Mobile Money' ? 'PENDING_NETWORK' : 'Cash',
+      region: delivery?.region || '',
+      geoCoordinates,
     });
     const checkoutItems = items.map((item) => {
       const unitPrice = getUnitPrice(item);
@@ -1263,6 +1496,17 @@ const CheckoutScreen = ({ navigation }) => {
         await postOrder(current, false);
         return;
       }
+
+      // Persist the paid-order intent BEFORE any payment prompt so a verified
+      // successful payment can always be recovered into the dispatch workflow,
+      // even if the app dies between payment and order creation.
+      await recordPaymentIntent({
+        orderId: orderCode,
+        checkout: current.checkout,
+        address: addressDetails,
+        paymentMode: method,
+        customerId,
+      });
 
       setVerifiedMoMoMap(await loadVerifiedMoMoNumbers());
       setAccountValidated(false);
@@ -1315,11 +1559,13 @@ const CheckoutScreen = ({ navigation }) => {
   );
   const waitingForOtpCooldown =
     !isMomoVerified && otpResendTimer > 0 && !hasOtpTokenForCurrentNumber;
-  const availableForCash = freeDelivery || (shipping > 0 && !naDelivery);
+  // Cash on Delivery availability: explicit region rules first
+  // (Greater Accra → yes, Ashanti → no), then the existing fee-based rule.
+  const availableForCash = cashAvailableForDelivery(delivery);
   const paymentModalVisible = stage !== 'form';
 
   const deliveryFeeText = freeDelivery
-    ? 'Free delivery'
+    ? 'FREE DELIVERY'
     : naDelivery
       ? 'Delivery charges apply'
       : shipping > 0
@@ -1340,10 +1586,34 @@ const CheckoutScreen = ({ navigation }) => {
   const renderDeliveryCard = () => (
     <SectionCard
       icon="location-outline"
-      title="Delivery location"
-      subtitle="Pick a town or type a full address"
+      title="Delivery Details"
+      subtitle="Pick a town, use your GPS location or type a full address"
       done={hasDeliveryLocation}
     >
+      {locationNotice ? (
+        <View
+          style={[
+            styles.locationNotice,
+            locationNotice.tone === 'ok' ? styles.locationNoticeOk : styles.locationNoticeError,
+          ]}
+          accessibilityLiveRegion="polite"
+        >
+          <Ionicons
+            name={locationNotice.tone === 'ok' ? 'checkmark-circle' : 'alert-circle'}
+            size={16}
+            color={locationNotice.tone === 'ok' ? COLORS.green : COLORS.red}
+          />
+          <Text
+            style={[
+              styles.locationNoticeText,
+              { color: locationNotice.tone === 'ok' ? COLORS.green : COLORS.red },
+            ]}
+          >
+            {locationNotice.text}
+          </Text>
+        </View>
+      ) : null}
+
       {showManualAddress ? (
         <View>
           <FieldLabel required>Full delivery address</FieldLabel>
@@ -1368,21 +1638,40 @@ const CheckoutScreen = ({ navigation }) => {
               />
             ) : null}
           </View>
+          <FieldLabel required>Region</FieldLabel>
+          <View style={styles.regionPickerWrap}>
+            <Picker
+              selectedValue={delivery?.region || ''}
+              onValueChange={handleManualRegionChange}
+              enabled={!busy}
+              mode="dropdown"
+              style={styles.regionPicker}
+              itemTextStyle={{ color: COLORS.ink }}
+            >
+              <Picker.Item label="Select your region" value="" />
+              {GHANA_REGIONS.map((regionName) => (
+                <Picker.Item key={regionName} label={regionName} value={regionName} />
+              ))}
+            </Picker>
+          </View>
           {manualAddressAdded ? (
             <View style={styles.addedRow}>
               <AddedPill text="Manual address added" />
             </View>
           ) : (
             <Text style={styles.helperText}>
-              Enter at least {MIN_MANUAL_ADDRESS_LENGTH} characters, e.g. “Osu, Oxford Street, Accra”.
+              Enter at least {MIN_MANUAL_ADDRESS_LENGTH} characters and choose your region, e.g. “Osu, Oxford Street” + Greater Accra.
             </Text>
           )}
+          {regionRules.knownRegion && regionRules.note ? (
+            <Text style={styles.regionNoteText}>{regionRules.note}</Text>
+          ) : null}
         </View>
       ) : hasDeliveryLocation ? (
         <View style={styles.selectedLocation}>
           <View style={styles.selectedLocationIcon}>
             <Ionicons
-              name={delivery.isManual ? 'create-outline' : 'location'}
+              name={delivery.regionSource === 'gps' ? 'navigate' : delivery.isManual ? 'create-outline' : 'location'}
               size={18}
               color={COLORS.green}
             />
@@ -1391,9 +1680,25 @@ const CheckoutScreen = ({ navigation }) => {
             <Text style={styles.selectedLocationTitle} numberOfLines={2}>
               {delivery.address}
             </Text>
-          
-            <Text style={styles.selectedLocationFee}>{deliveryFeeText}</Text>
-            
+
+            {delivery.region ? (
+              <Text style={styles.selectedLocationRegion}>
+                Region: {regionRules.region || delivery.region}
+              </Text>
+            ) : null}
+            <Text
+              style={[
+                styles.selectedLocationFee,
+                freeDelivery && styles.freeDeliveryValue,
+                naDelivery && styles.naDeliveryValue,
+              ]}
+            >
+              {deliveryFeeText}
+            </Text>
+            {regionRules.knownRegion && regionRules.note ? (
+              <Text style={styles.regionNoteText}>{regionRules.note}</Text>
+            ) : null}
+
           </View>
         </View>
       ) : (
@@ -1402,6 +1707,25 @@ const CheckoutScreen = ({ navigation }) => {
           <Text style={styles.emptyLocationText}>No delivery location selected yet</Text>
         </View>
       )}
+
+      <TouchableOpacity
+        style={[styles.gpsButton, (locating || busy) && styles.gpsButtonBusy]}
+        onPress={handleUseCurrentLocation}
+        disabled={locating || busy}
+        activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: locating || busy }}
+        accessibilityLabel="Use my current location"
+      >
+        {locating ? (
+          <ActivityIndicator size="small" color={COLORS.white} />
+        ) : (
+          <Ionicons name="navigate" size={17} color={COLORS.white} />
+        )}
+        <Text style={styles.gpsButtonText}>
+          {locating ? 'Detecting your location…' : 'Use My Current Location'}
+        </Text>
+      </TouchableOpacity>
 
       <View style={styles.deliveryActions}>
         <TouchableOpacity
@@ -1508,7 +1832,7 @@ const CheckoutScreen = ({ navigation }) => {
   const renderPaymentCard = () => (
     <SectionCard
       icon="wallet-outline"
-      title="Payment method"
+      title="Payment Method"
       subtitle="Choose how you want to pay"
       done={Boolean(method)}
     >
@@ -1517,7 +1841,7 @@ const CheckoutScreen = ({ navigation }) => {
           <PaymentOption
             selected={method === 'Cash on Delivery'}
             title="Cash on Delivery"
-            caption="Pay when your order arrives"
+            caption={freeDelivery ? 'Pay when your order arrives · free delivery' : 'Pay when your order arrives'}
             icon="cash-outline"
             onPress={() => setMethodAndClearError('Cash on Delivery')}
             disabled={busy}
@@ -1532,7 +1856,11 @@ const CheckoutScreen = ({ navigation }) => {
           disabled={busy}
         />
       </View>
-      {!availableForCash ? (
+      {!availableForCash && regionRules.region === 'Ashanti' ? (
+        <Text style={styles.helperText}>
+          Cash on Delivery is not available for Ashanti Region deliveries. Please pay with Mobile Money.
+        </Text>
+      ) : !availableForCash ? (
         <Text style={styles.helperText}>
           Cash on Delivery becomes available once your delivery fee is confirmed.
         </Text>
@@ -1543,7 +1871,7 @@ const CheckoutScreen = ({ navigation }) => {
   const renderSummaryCard = () => (
     <SectionCard
       icon="receipt-outline"
-      title="Order summary"
+      title="Order Summary"
       subtitle={`${cartUnitCount} item${cartUnitCount === 1 ? '' : 's'} in your cart`}
     >
       <View style={styles.itemsList}>
@@ -2035,6 +2363,46 @@ const CheckoutScreen = ({ navigation }) => {
     </>
   );
 
+  const renderApprovalModal = () => (
+    <>
+      <View style={styles.pendingIconWrap}>
+        <View style={styles.pendingIconOuter} />
+        <ActivityIndicator size="large" color={COLORS.green} />
+        <View style={styles.pendingPhoneIcon}>
+          <Ionicons name="phone-portrait" size={22} color={COLORS.green} />
+        </View>
+      </View>
+      <Text style={styles.statusTitle}>Check your phone</Text>
+      <Text style={styles.statusDescription}>
+        We sent an authorization prompt to{' '}
+        <Text style={styles.inlineStrong}>{momoNumber}</Text> (
+        {activeNetwork?.name || 'Mobile Money'}).
+      </Text>
+      <View style={styles.referenceCard}>
+        <View style={styles.referenceItem}>
+          <Text style={styles.referenceLabel}>Reference</Text>
+          <Text style={styles.referenceValue}>{orderId}</Text>
+        </View>
+        <View style={styles.referenceDivider} />
+        <View style={styles.referenceItem}>
+          <Text style={styles.referenceLabel}>Amount</Text>
+          <Text style={styles.referenceValue}>{money(displayTotal)}</Text>
+        </View>
+      </View>
+      <View style={styles.promptInstructions}>
+        <Ionicons name="lock-closed-outline" size={18} color={COLORS.green} />
+        <Text style={styles.promptInstructionsText}>
+          Enter your MoMo PIN on your phone to complete payment.
+        </Text>
+      </View>
+
+      <View style={styles.waitingNote} accessibilityLiveRegion="polite">
+        <ActivityIndicator size="small" color={COLORS.green} />
+        <Text style={styles.waitingNoteText}>Checking for payment confirmation…</Text>
+      </View>
+    </>
+  );
+
   const renderStatusContent = () => (
     <View style={styles.statusContent}>
       {stage === 'posting' ? (
@@ -2081,43 +2449,7 @@ const CheckoutScreen = ({ navigation }) => {
           </TouchableOpacity>
         </>
       ) : (
-        <>
-          <View style={styles.pendingIconWrap}>
-            <View style={styles.pendingIconOuter} />
-            <ActivityIndicator size="large" color={COLORS.green} />
-            <View style={styles.pendingPhoneIcon}>
-              <Ionicons name="phone-portrait" size={22} color={COLORS.green} />
-            </View>
-          </View>
-          <Text style={styles.statusTitle}>Check your phone</Text>
-          <Text style={styles.statusDescription}>
-            We sent an authorization prompt to{' '}
-            <Text style={styles.inlineStrong}>{momoNumber}</Text> (
-            {activeNetwork?.name || 'Mobile Money'}).
-          </Text>
-          <View style={styles.referenceCard}>
-            <View style={styles.referenceItem}>
-              <Text style={styles.referenceLabel}>Reference</Text>
-              <Text style={styles.referenceValue}>{orderId}</Text>
-            </View>
-            <View style={styles.referenceDivider} />
-            <View style={styles.referenceItem}>
-              <Text style={styles.referenceLabel}>Amount</Text>
-              <Text style={styles.referenceValue}>{money(displayTotal)}</Text>
-            </View>
-          </View>
-          <View style={styles.promptInstructions}>
-            <Ionicons name="lock-closed-outline" size={18} color={COLORS.green} />
-            <Text style={styles.promptInstructionsText}>
-              Enter your MoMo PIN on your phone to complete payment.
-            </Text>
-          </View>
-
-          <View style={styles.waitingNote} accessibilityLiveRegion="polite">
-            <ActivityIndicator size="small" color={COLORS.green} />
-            <Text style={styles.waitingNoteText}>Checking for payment confirmation…</Text>
-          </View>
-        </>
+        renderApprovalModal()
       )}
     </View>
   );
@@ -2155,7 +2487,7 @@ const CheckoutScreen = ({ navigation }) => {
             />
           )}
           <Text style={styles.primaryButtonText}>
-            {loggedIn ? 'Place order' : 'Sign in & place order'}
+            {loggedIn ? 'Place Order' : 'Sign in & Place Order'}
           </Text>
         </Pressable>
       </View>
@@ -2247,7 +2579,8 @@ const CheckoutScreen = ({ navigation }) => {
               <View style={styles.modalCard}>
                 {stage === 'payment' ? renderPaymentModal() : null}
                 {stage === 'otp' ? renderOtpModal() : null}
-                {['pending', 'posting', 'support'].includes(stage) ? (
+                {stage === 'pending' ? renderApprovalModal() : null}
+                {['posting', 'support'].includes(stage) ? (
                   <ScrollView
                     style={styles.statusScroll}
                     contentContainerStyle={styles.statusScrollContent}
@@ -2364,7 +2697,46 @@ const styles = createWebSafeStyles({
   },
   selectedLocationTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '800', lineHeight: 20 },
   selectedLocationMeta: { color: COLORS.green, fontSize: 11, fontWeight: '700', marginTop: 2 },
+  selectedLocationRegion: { color: COLORS.muted, fontSize: 11, fontWeight: '700', marginTop: 3 },
   selectedLocationFee: { color: COLORS.muted, fontSize: 12, fontWeight: '600', marginTop: 3 },
+
+  /* GPS "Use My Current Location" + region notice */
+  gpsButton: {
+    minHeight: 46,
+    borderRadius: 10,
+    backgroundColor: COLORS.green,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    marginBottom: 12,
+    elevation: 2,
+  },
+  gpsButtonBusy: { opacity: 0.75 },
+  gpsButtonText: { color: COLORS.white, fontSize: 13, fontWeight: '800' },
+  locationNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 10,
+    marginBottom: 12,
+  },
+  locationNoticeOk: { backgroundColor: COLORS.greenLight, borderColor: COLORS.greenBorder },
+  locationNoticeError: { backgroundColor: COLORS.redLight, borderColor: '#F5C6C6' },
+  locationNoticeText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '600' },
+  regionPickerWrap: {
+    borderWidth: 1.4,
+    borderColor: COLORS.border,
+    borderRadius: 9,
+    backgroundColor: COLORS.white,
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  regionPicker: { minHeight: 46 },
+  regionNoteText: { color: COLORS.green, fontSize: 11, lineHeight: 16, marginTop: 6, fontWeight: '600' },
   emptyLocation: {
     flexDirection: 'row',
     alignItems: 'center',

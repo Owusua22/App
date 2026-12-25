@@ -18,17 +18,11 @@ import CachedImage from '../../components/CachedImage';
 import { Ionicons } from "@expo/vector-icons";
 import { useDispatch } from "react-redux";
 import { checkTransactionStatus } from '../../redux/slice/paymentSlice';
-import {
-  FRIENDLY_PRICE_UPDATE_MSG,
-  checkOutOrder,
-  getResponseMeta,
-  updateOrderDelivery,
-  validateCart,
-} from '../../redux/slice/orderSlice';
 import { clearCart } from '../../redux/slice/cartSlice';
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { assertOrderAccepted, paymentOutcome } from '../../utils/checkoutFlow';
+import { paymentOutcome } from '../../utils/checkoutFlow';
+import { dispatchPaidOrder } from '../../utils/paymentDispatch';
 
 const mtnLogo      = require('../../assets/momo.png');
 const vodafoneLogo = require('../../assets/voda.jpeg');
@@ -221,46 +215,35 @@ const PaymentHelpScreen = ({ navigation, route }) => {
     if (orderProcessedRef.current) return;
     orderProcessedRef.current = true;
 
-    const retry = async (fn, n = 3) => {
-      let err;
-      for (let i = 1; i <= n; i++) {
-        try { return await fn(); }
-        catch (e) { err = e; if (i < n) await new Promise(r => setTimeout(r, 2 ** i * 1000)); }
-      }
-      throw err;
-    };
-
     try {
       const cartId = (await AsyncStorage.getItem("cartId")) || checkoutDetails?.Cartid;
       if (!cartId) throw new Error("The cart reference is missing. Please contact support.");
 
-      const validation = await retry(() =>
-        dispatch(validateCart({ cartId })).unwrap()
-      );
-      const validationMeta = getResponseMeta(validation);
-      if (validationMeta.code === "0") {
-        throw new Error(FRIENDLY_PRICE_UPDATE_MSG);
+      // Shared dispatch pipeline: re-verifies payment with the trusted gateway
+      // status endpoint, then ValidateCart → CheckOutDbCart →
+      // OrderDeliveryUpdate with retries. Idempotent per order code, so a
+      // repeat confirmation cannot create a duplicate order.
+      const result = await dispatchPaidOrder({
+        dispatch,
+        orderId,
+        checkout: { ...checkoutDetails, Cartid: cartId },
+        address: addressDetails,
+        verifyPayment: true,
+        cleanup: async () => {
+          await dispatch(clearCart()).unwrap().catch(() => {});
+          await clearStorage();
+        },
+      });
+      if (!result?.dispatched) {
+        throw new Error(
+          "The gateway could not confirm this payment, so the order was not dispatched. Please contact support with your reference."
+        );
       }
-      if (validationMeta.code !== "1") {
-        throw new Error(validationMeta.rawMessage || "Could not validate the cart after payment.");
-      }
-
-      const orderResult = await retry(() =>
-        dispatch(checkOutOrder({ ...checkoutDetails, Cartid: cartId })).unwrap()
-      );
-      assertOrderAccepted(orderResult);
-
-      const deliveryResult = await retry(() =>
-        dispatch(updateOrderDelivery(addressDetails)).unwrap()
-      );
-      assertOrderAccepted(deliveryResult);
-      await dispatch(clearCart()).unwrap().catch(() => {});
-      await clearStorage();
     } catch (e) {
       orderProcessedRef.current = false;
       throw e;
     }
-  }, [dispatch, checkoutDetails, addressDetails, clearStorage]);
+  }, [dispatch, checkoutDetails, addressDetails, clearStorage, orderId]);
 
   const handlePaymentSuccessFlow = useCallback(async () => {
     if (paymentResolvedRef.current) return;
